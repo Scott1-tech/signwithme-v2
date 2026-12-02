@@ -4,8 +4,8 @@ import { createPortal } from 'react-dom';
 /**
  * Sejda: the selected object's toolbar floats right above it (below it when
  * there is no room above), follows it while the page scrolls, zooms or the
- * object is dragged, and never covers it. Drawn in `document.body` with fixed
- * coordinates, so no page or panel clips it.
+ * object is dragged, and never covers it. Drawn with fixed coordinates in the
+ * workspace element (not inside the page), so no page or panel clips it.
  */
 export function FloatAbove({
   anchor,
@@ -51,11 +51,20 @@ export function FloatAbove({
       }
       top = Math.max(4, Math.min(top, viewH - height - 4));
       const left = Math.max(8, Math.min(rect.left, viewW - width - 8));
-      const key = `${Math.round(left)},${Math.round(top)},${side}`;
+      // Above: pinned by its BOTTOM edge, so a pop-over opening or closing in
+      // it (it grows or shrinks) never moves the row under the pointer.
+      const bottom = Math.round(viewH - (rect.top - gap));
+      const key = `${Math.round(left)},${side === 'above' ? `b${bottom}` : Math.round(top)},${side}`;
       if (key === last) return;
       last = key;
       box.style.left = `${Math.round(left)}px`;
-      box.style.top = `${Math.round(top)}px`;
+      if (side === 'above') {
+        box.style.top = 'auto';
+        box.style.bottom = `${bottom}px`;
+      } else {
+        box.style.bottom = 'auto';
+        box.style.top = `${Math.round(top)}px`;
+      }
       box.style.visibility = 'visible';
       box.dataset.side = side;
     };
@@ -67,6 +76,8 @@ export function FloatAbove({
     <div ref={ref} className="tb-float" data-testid={testId} style={{ visibility: 'hidden' }}>
       {children}
     </div>,
-    document.body,
+    // Inside the workspace (still `position: fixed`): its theme tokens and
+    // its scoped styles (pop-overs such as «Style ▾») apply here too.
+    document.querySelector('[data-testid="workspace"]') ?? document.body,
   );
 }

@@ -1034,7 +1034,7 @@ export function FloatingToolbar({
         <PropertiesBar groups={shownGroups} {...properties} />
       )}
 
-      {floatGroups.length > 0 && (
+      {floatGroups.length > 0 && !(openMenu && !properties.hasSelection) && (
         <FloatAbove
           anchor={properties.hasSelection ? ".swm-ann.is-selected, .swm-ann[data-selected='true']" : '[data-testid="editor-toolbar"]'}
           below={!properties.hasSelection}

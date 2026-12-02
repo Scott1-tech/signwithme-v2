@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _f2 import clean, click_pt, drag_pt, install, open_doc, select_tool, shot, wait_markup, wait_ops  # noqa: E402
+from _f2 import clean, click_pt, last_markup, drag_pt, install, open_doc, select_tool, shot, wait_markup, wait_ops  # noqa: E402
 from _harness import MockApi, Registry, approx, cli_main, contains, equals, truthy  # noqa: E402
 
 test = Registry("annotate v2 (F2)")
@@ -71,7 +71,7 @@ def _(page, mock: MockApi) -> None:
     page.locator('[data-testid="toolgroup-annotate-toggle"]').click()
     page.locator('[data-testid="menu-toggle-annotations"]').click()
     equals(layer.evaluate("(el) => getComputedStyle(el).visibility"), "visible", "shown again")
-    equals(len(doc.markup), 2, "nothing was removed from the server")
+    equals(len(last_markup(doc)), 2, "nothing was removed (the draft keeps both)")
     clean(mock)
 
 
@@ -110,11 +110,11 @@ def _(page, mock: MockApi) -> None:
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=8000)
     ops = wait_ops(page, doc, lambda list_: any(op["kind"] == "redact" for op in list_))
     op = [op for op in ops if op["kind"] == "redact"][0]
-    equals((op["page_uid"], op["fill"], len(op["rects"])), (doc.uids[0], "black", 1), "a black redaction on page 1")
+    # «Erase»: removed from the PDF, nothing painted over it (no black box).
+    equals((op["page_uid"], op["fill"], len(op["rects"])), (doc.uids[0], "none", 1), "an erase on page 1")
     approx(op["rects"][0]["w_pt"], 190, 0.6, "its width")
     box = page.locator(f'[data-testid="redact-{op["id"]}"]')
     box.wait_for()
-    equals(box.evaluate("(el) => getComputedStyle(el).backgroundColor"), "rgb(0, 0, 0)", "black until saved")
     equals([element for element in doc.markup if element.get("kind") == "whiteout"], [], "not a whiteout")
     page.locator("body").click(position={"x": 3, "y": 3})
     page.keyboard.press("Control+z")
