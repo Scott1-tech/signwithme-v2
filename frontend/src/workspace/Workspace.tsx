@@ -723,6 +723,16 @@ export function Workspace() {
   // (`useDocumentOps`, `useForms`) -- all through `session.ensureEditing`.
   const sessionLatest = useRef(session);
   sessionLatest.current = session;
+  // Dev only (the browser checks): start the draft without a change, as the
+  // old «Edit PDF» button did. Never in a production build.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return undefined;
+    const host = window as unknown as { __swmStartEditing?: () => Promise<boolean> };
+    host.__swmStartEditing = () => sessionLatest.current.ensureEditing();
+    return () => {
+      delete host.__swmStartEditing;
+    };
+  }, []);
   const share = useShare({ contractId, editor: editorDocument });
 
   /* -- F2: ops that are not text edits, the gallery, the link dialog ---------- */

@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _docmock import Line, enable_document, wait_until  # noqa: E402
 from _harness import (  # noqa: E402
+    start_editing,
     BASE,
     MockApi,
     Registry,
@@ -69,7 +70,7 @@ def open_doc(page, mock: MockApi) -> None:
     page.wait_for_selector('[data-testid="editor-toolbar"]', timeout=30000)
     page.wait_for_selector('.pdf-page[data-page-number="1"][data-rendered]', timeout=30000)
     page.wait_for_selector('[data-testid="workspace"][data-editor="ready"]', timeout=15000)
-    page.locator('[data-testid="editor-edit-pdf"]').click()
+    start_editing(page)
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=10000)
     page.wait_for_selector('[data-testid="editor-save-status"][data-status="saved"]', timeout=10000)
     arm_tool(page, "edit-text")

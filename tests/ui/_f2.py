@@ -9,7 +9,7 @@ import os
 from typing import Any
 
 from _docmock import Line, enable_document, wait_until
-from _harness import BASE, MockApi, arm_tool, equals, slot
+from _harness import start_editing, BASE, MockApi, arm_tool, equals, slot
 
 SHOTS = os.path.join("c:\\", "PTG", ".playwright-mcp", "swm_f2")
 
@@ -78,7 +78,7 @@ def drag_pt(page, x1: float, y1: float, x2: float, y2: float, number: int = 1, s
 
 
 def start_session(page) -> None:
-    page.locator('[data-testid="editor-edit-pdf"]').click()
+    start_editing(page)
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=10000)
 
 

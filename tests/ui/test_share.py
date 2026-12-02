@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _docmock import seeded_draft, wait_until  # noqa: E402
 from _f2 import clean, install, open_doc, shot  # noqa: E402
-from _harness import BASE, MockApi, Registry, cli_main, contains, equals, missing, truthy  # noqa: E402
+from _harness import start_editing, BASE, MockApi, Registry, cli_main, contains, equals, missing, truthy  # noqa: E402
 from _sharemock import enable_share, field  # noqa: E402
 
 test = Registry("share (F3)")
@@ -408,7 +408,7 @@ def _(page, mock: MockApi) -> None:
     # My own open edits: a different sentence.
     doc.draft = None
     open_doc(page, mock)
-    page.locator('[data-testid="editor-edit-pdf"]').click()
+    start_editing(page)
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=10000)
     page.locator(f'[data-testid="submission-accept-{row["id"]}"]').click()
     page.wait_for_function(

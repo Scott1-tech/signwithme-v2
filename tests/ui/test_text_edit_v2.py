@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _docmock import Line, enable_document, text_width, wait_until  # noqa: E402
 from _harness import (  # noqa: E402
+    start_editing,
     BASE,
     MockApi,
     Registry,
@@ -94,7 +95,7 @@ def open_doc(page, mock: MockApi, seed_annotations: str | None = None) -> None:
 
 
 def start_session(page) -> None:
-    page.locator('[data-testid="editor-edit-pdf"]').click()
+    start_editing(page)
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=10000)
     page.wait_for_selector('[data-testid="editor-save-status"][data-status="saved"]', timeout=10000)
 
@@ -161,6 +162,8 @@ def wait_status(page, status: str) -> None:
 def _(page, mock: MockApi) -> None:
     doc = install(mock)
     open_doc(page, mock)
+    arm_tool(page, "select")  # the Edit page opens with Edit text armed
+    page.wait_for_timeout(150)
     equals(page.locator(".tb-layer").count(), 0, "no layer while Select is armed")
     arm_edit(page)
     equals(page.locator(".pdf-text-line").count(), 0, "not the pdf.js lines: the server's blocks")
@@ -187,7 +190,7 @@ def _(page, mock: MockApi) -> None:
     clean(mock)
 
 
-@test("a_click_starts_the_session_and_opens_the_editor_at_the_nearest_character")
+@test("a_click_opens_the_editor_at_the_nearest_character_without_a_draft")
 def _(page, mock: MockApi) -> None:
     doc = install(mock)
     open_doc(page, mock)
@@ -197,8 +200,9 @@ def _(page, mock: MockApi) -> None:
     prefix = text_width("Carrier: ", "Helvetica", 12)
     width = text_width(CARRIER, "Helvetica", 12)
     click_block(page, CARRIER, fraction=(prefix + 0.8) / width)
-    page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=10000)
-    equals(len(doc.draft_posts), 1, "the click started the draft (= Edit PDF)")
+    page.wait_for_selector('[data-testid="text-block-editor"]', timeout=10000)
+    page.wait_for_timeout(300)
+    equals(len(doc.draft_posts), 0, "a click starts no draft (fix 5): the first change does")
     equals(editor_text(page), CARRIER, "the editor holds the block's own text")
     equals(selection(page), [9, 9], "caret at the boundary nearest the click")
     editor = page.locator('[data-testid="text-block-editor"]')
@@ -207,10 +211,8 @@ def _(page, mock: MockApi) -> None:
     approx(float(editor.get_attribute("data-baseline-pt")), 150, 0.01, "on the PDF's baseline")
     family = editor.evaluate("(el) => getComputedStyle(el).fontFamily")
     contains(family, "LiberationSans", "the @font-face the server prints with")
-    # The page under it: the server's preview WITHOUT this block.
-    truthy(wait_until(page, lambda: any("hide=b0" in call for call in doc.previews), 5000),
-           f"preview?hide=b0 asked ({doc.previews})")
-    page.wait_for_selector('.pdf-page[data-page-number="1"][data-override]', timeout=10000)
+    # No draft yet: the block's own glyphs are hidden by a mask, not a server preview.
+    equals(doc.previews, [], "no preview asked without a draft")
     page.keyboard.press("Escape")
     page.wait_for_timeout(200)
     equals(page.locator('[data-testid="text-block-editor"]').count(), 0, "Esc closes it")
@@ -347,6 +349,9 @@ def _(page, mock: MockApi) -> None:
     start_session(page)
     arm_edit(page)
     click_block(page, TERMS)
+    # «Allow wider line» (wrap): the fit that can overflow (the default is Shrink).
+    page.locator('[data-testid="text-fit"]').select_option("wrap")
+    page.locator('[data-testid="text-block-editor"]').focus()
     page.keyboard.press("End")
     page.keyboard.press("Shift+Enter")
     page.keyboard.type("second row")
@@ -377,8 +382,9 @@ def _(page, mock: MockApi) -> None:
     click_block(page, TERMS)
     toolbar = page.locator('[data-testid="text-toolbar"]')
     labels = toolbar.inner_text()
-    for word in ("B", "I", "Move", "Duplicate", "Delete"):
+    for word in ("B", "I", "Duplicate", "Delete"):
         contains(labels, word, "on the toolbar")
+    equals(page.locator('[data-testid="text-move"]').count(), 0, "no «Move» mode: the text is dragged itself")
     # F2: the link tool exists -- «Link» is on the toolbar and opens the link dialog
     # (its op is pinned by test_links.py); before F2 this line asserted its absence.
     contains(labels, "Link", "F2: the Link button is there")
@@ -395,7 +401,7 @@ def _(page, mock: MockApi) -> None:
     equals(page.locator('[data-testid="text-block-editor"]').get_attribute("data-size"), "15", "↑ = +1")
     page.locator('[data-testid="text-font"]').click()
     chip = page.locator('[data-testid="text-font-substitute"]').inner_text()
-    equals(chip, "Times-Roman → Liberation Serif (substitute)", "the substitute is named")
+    equals(chip, "Original: Times-Roman. Fallback: Liberation Serif.", "the substitute is named")
     options = page.locator('.tb-font__option').all_inner_texts()
     equals([o.replace("✓", "").strip() for o in options], ["Liberation Sans", "Liberation Serif", "Liberation Mono"],
            "B1's three families only")

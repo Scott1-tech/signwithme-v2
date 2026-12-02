@@ -30,7 +30,7 @@ from _f2 import (  # noqa: E402
     wait_ops,
     workspace_attr,
 )
-from _harness import MockApi, Registry, approx, cli_main, contains, equals, truthy  # noqa: E402
+from _harness import start_editing, MockApi, Registry, approx, cli_main, contains, equals, truthy  # noqa: E402
 
 test = Registry("links (F2)")
 
@@ -155,7 +155,7 @@ def _(page, mock: MockApi) -> None:
 def _(page, mock: MockApi) -> None:
     doc = install(mock)
     open_doc(page, mock)
-    page.locator('[data-testid="editor-edit-pdf"]').click()
+    start_editing(page)
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]')
     select_tool(page, "edit-text")
     block = page.locator('[data-testid="text-block"]').first
