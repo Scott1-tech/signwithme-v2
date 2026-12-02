@@ -364,8 +364,30 @@ export function useEditSession({
     [adopt, applyOps, autosave, contractId, currentVersion, doc, history, reloadDocument, sessionId],
   );
 
-  const start = useCallback(() => begin({}), [begin]);
+  /**
+   * A plain start. Callers that ask while one is on its way share that one
+   * request: the answer is adopted once, so a change made right after it is
+   * never overwritten by a second answer.
+   */
+  const startingRef = useRef<Promise<boolean> | null>(null);
+  const start = useCallback((): Promise<boolean> => {
+    if (startingRef.current) return startingRef.current;
+    const starting = begin({}).finally(() => {
+      startingRef.current = null;
+    });
+    startingRef.current = starting;
+    return starting;
+  }, [begin]);
   const takeOver = useCallback(() => begin({ takeOver: true }), [begin]);
+  /**
+   * The draft, started if there is none yet -- by the first REAL change (an
+   * edit, an added object, a page operation), never by opening the page.
+   * Callers that ask while it is starting share the one request.
+   */
+  const ensureEditing = useCallback(async (): Promise<boolean> => {
+    if (modeRef.current === 'edit') return true;
+    return start();
+  }, [start]);
 
   // What was left behind: a server draft of mine, and/or a local copy.
   const offeredFor = useRef<string | null>(null);
@@ -493,7 +515,7 @@ export function useEditSession({
                 hasCode(cause, 'text_overflow')
                   ? 'An edited text does not fit its box — choose how to fit it, then save again.'
                   : hasCode(cause, 'stale_target')
-                    ? 'The text of one edit is no longer in the document; undo that edit and try again.'
+                    ? 'The page text shifted since you opened it — reloading fresh coordinates; please review and click Apply changes again.'
                     : hasCode(cause, 'text_move_not_applied')
                       ? 'A moved text block could not be placed at its new position; move it again or undo the move.'
                       : hasCode(cause, 'old_text_not_removed')
@@ -501,6 +523,9 @@ export function useEditSession({
                           'undo that edit, or replace the whole line.'
                         : describeError(cause, 'An edit cannot be applied'),
               );
+              if (hasCode(cause, 'stale_target')) {
+                void reloadDocument({ holdView: true });
+              }
               return;
             }
             if (hasCode(cause, 'revision_conflict') || hasCode(cause, 'base_outdated') ||
@@ -625,6 +650,7 @@ export function useEditSession({
     capabilities,
     available: editor.status === 'ready' && Boolean(doc),
     start,
+    ensureEditing,
     takeOver,
     resume,
     restoreLocal,

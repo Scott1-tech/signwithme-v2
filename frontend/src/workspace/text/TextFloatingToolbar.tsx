@@ -1,28 +1,18 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import type { Align, EditorFontFamilyId, Hex } from '../../api/document';
+import { useEffect, useState } from 'react';
+import type { Align, EditorFontFamilyId, FitMode, Hex } from '../../api/document';
 import { LINE_HEIGHTS } from '../../lib/annotationKinds/v7';
 import { FontPicker } from './FontPicker';
 import { SIZE_PRESETS, TEXT_COLORS, clampTextSize, type StyleOverride } from './textOps';
 import type { TextStyle } from './useServerTextModel';
 
-/**
- * F1b: the floating toolbar of a text edit (EDITOR-V2-PLAN §7):
- *
- *   Bold | Italic | Size ▼ | Font ▼ | Color ▼ | Move | Duplicate | Delete
- *
- * «Link» belongs here too, but the link tool is F2: until it exists there is
- * no Link button (a button that does nothing is worse than none). The
- * buttons never take the focus from the editor (`mousedown` is swallowed), so
- * the caret and the selection stay where they were; the size box and the
- * font search do take it, and give it back when done.
- */
-
 interface Props {
+  feedback: { message: string; blocked: boolean } | null;
   style: TextStyle;
   originalFont: string;
   substitute: EditorFontFamilyId;
-  /** Where to stand, CSS px in the page (above the box; below it near the top). */
-  anchor: { left: number; top: number; bottom: number };
+  fit: FitMode;
+  onFit: (value: FitMode) => void;
+  onAccept: () => void;
   moving: boolean;
   onStyle: (change: StyleOverride) => void;
   onMove: () => void;
@@ -41,10 +31,13 @@ interface Props {
 const keepFocus = (event: React.MouseEvent) => event.preventDefault();
 
 export function TextFloatingToolbar({
+  feedback,
   style,
   originalFont,
   substitute,
-  anchor,
+  fit,
+  onFit,
+  onAccept,
   moving,
   onStyle,
   onMove,
@@ -58,12 +51,13 @@ export function TextFloatingToolbar({
   onLink,
 }: Props) {
   const [sizeOpen, setSizeOpen] = useState(false);
+  const [more, setMore] = useState(false);
   const [colorOpen, setColorOpen] = useState(false);
   const [sizeText, setSizeText] = useState(String(style.size));
-  const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => setSizeText(String(style.size)), [style.size]);
 
   const commitSize = (value: number) => {
+    if (value === style.size) return;
     if (!Number.isFinite(value) || value <= 0) return;
     const size = clampTextSize(value);
     // The box shows it at once: a blur right after must not put the old value back.
@@ -71,20 +65,24 @@ export function TextFloatingToolbar({
     if (size !== style.size) onStyle({ size });
   };
 
-  const above = anchor.top - 44;
-  const placement: CSSProperties = { left: Math.max(0, anchor.left), top: above >= 0 ? above : anchor.bottom + 6 };
-
   return (
     <div
-      ref={rootRef}
       className="tb-toolbar"
       role="toolbar"
-      aria-label="Text"
+      aria-label="Selected text formatting"
       data-testid="text-toolbar"
-      style={placement}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
+      <label className="edit-fit">
+        <span>Text fit</span>
+        <select value={fit} data-testid="text-fit" onChange={(event) => { onFit(event.target.value as FitMode); onDone(); }}>
+          <option value="preserve">Preserve layout</option>
+          <option value="wrap">Allow wider line</option>
+          <option value="shrink">Shrink to fit</option>
+          {fit === 'overflow' && <option value="overflow">Allow overlap</option>}
+        </select>
+      </label>
       <button
         type="button"
         className={`tb-btn${style.bold ? ' is-on' : ''}`}
@@ -224,6 +222,10 @@ export function TextFloatingToolbar({
         )}
       </div>
 
+      <button type="button" className="tb-btn edit-format-more" aria-expanded={more}
+        onMouseDown={keepFocus} onClick={() => setMore(!more)}>More options</button>
+      <button type="button" className="tb-btn edit-line-done" onMouseDown={keepFocus} onClick={onAccept}>Done</button>
+      {more && <div className="edit-format-extra">
       {onAlign && (
         <select
           className="tb-btn tb-select"
@@ -271,7 +273,7 @@ export function TextFloatingToolbar({
           onMouseDown={keepFocus}
           onClick={onLink}
         >
-          🔗 Link
+          Link
         </button>
       )}
       <span className="tb-sep" aria-hidden="true" />
@@ -284,7 +286,7 @@ export function TextFloatingToolbar({
         onMouseDown={keepFocus}
         onClick={onMove}
       >
-        ✥ Move
+        Move text
       </button>
       <button
         type="button"
@@ -294,7 +296,7 @@ export function TextFloatingToolbar({
         onMouseDown={keepFocus}
         onClick={onDuplicate}
       >
-        ⧉ Duplicate
+        Duplicate
       </button>
       <button
         type="button"
@@ -304,8 +306,10 @@ export function TextFloatingToolbar({
         onMouseDown={keepFocus}
         onClick={onDelete}
       >
-        🗑 Delete
+        Delete text
       </button>
+      </div>}
+      <div className="text-fit-feedback" role="status" data-warning={feedback?.blocked || undefined}>{feedback?.message}</div>
     </div>
   );
 }

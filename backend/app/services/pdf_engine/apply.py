@@ -22,7 +22,7 @@ from app.services.pdf_engine import fonts as engine_fonts
 from app.services.pdf_engine.model import IGNORABLE, EngineResult, PageRef, PageText, intersects, rect_dict
 from app.services.pdf_engine.ops import ImageRemoveOp, LinkOp, PageOp, RedactOp, TextOp
 from app.services.pdf_engine.pages import PagesPlan, plan_pages
-from app.services.pdf_engine.text_edit import PagePlan, _Grid, core_rect, plan_page, removal_rects
+from app.services.pdf_engine.text_edit import PagePlan, _Grid, _outside_page, core_rect, plan_page, removal_rects
 
 _KIND_ORDER = {"text.delete": 0, "text.replace": 1}
 DEFAULT_PAGE_SIZE = (612.0, 792.0)
@@ -36,6 +36,23 @@ def group_by_page(ops: list[TextOp]) -> dict[str, list[TextOp]]:
     for uid, page_ops in groups.items():
         groups[uid] = sorted(page_ops, key=lambda op: _KIND_ORDER.get(op.kind, 9))
     return groups
+
+
+def unchanged_text_ids(load_pdf, digest: str, refs: list[PageRef], ops: list) -> set[str]:
+    """Recognize earlier drafts that created a replacement when a user only opened a line."""
+    from app.services.pdf_engine.inspect import page_text_model
+
+    unchanged = set()
+    for op in ops:
+        if not isinstance(op, TextOp) or op.kind != "text.replace" or len(op.line_ids) != 1:
+            continue
+        if "".join(run.text for run in op.runs) != op.expect_text:
+            continue
+        page = page_text_model(load_pdf, page_index(refs, op.page_uid, op.id), digest)
+        plan = plan_page(page, [op])
+        if not plan.removal and not plan.fragments:
+            unchanged.add(op.id)
+    return unchanged
 
 
 def page_index(page_refs: list[PageRef], page_uid: str, op_id: str | None) -> int:
@@ -130,6 +147,9 @@ def execute_plan(doc: adapter.Doc, index: int, page: PageText, plan: PagePlan) -
                     "font_path": engine_fonts.font_path(face),
                     "size": span.size,
                     "color": tuple(c / 255.0 for c in color),
+                    # Redrawn in its own font when possible (2026-11-27).
+                    "src_font": span.font,
+                    "_op": f"restore:{id(char)}",
                 }
             )
             plan.changed_regions.append(char.bbox)  # redrawn: its pixels may differ
@@ -138,8 +158,91 @@ def execute_plan(doc: adapter.Doc, index: int, page: PageText, plan: PagePlan) -
         if lost:
             warnings.append({"code": "neighbor_glyphs_lost", "count": lost})
     fragments = restore + plan.fragments
+    reused = reuse_original_fonts(doc, index, page, fragments)
+    if reused:
+        warnings.append({"code": "original_font_reused", "count": reused})
     doc.write_text(index, fragments)
     return bool(fragments), warnings
+
+
+# Widths of the same text in the original font and in the substitute it was laid
+# out with may differ by this much before the swap is refused: the layout (wrap,
+# shrink, collisions) was decided with the substitute's metrics.
+REUSE_WIDTH_TOLERANCE = 0.03
+REUSE_WIDTH_TOLERANCE_PT = 0.5
+# How many of the glyphs the original font already shows on the page are
+# checked against its cmap (a font whose cmap does not know its own text is
+# symbolic / custom-encoded and must not be reused).
+REUSE_CMAP_SAMPLE = 64
+
+
+def reuse_original_fonts(doc: adapter.Doc, index: int, page: PageText, fragments: list[dict]) -> int:
+    """Draw new text in the ORIGINAL font instead of the metric-compatible
+    substitute wherever that is safe (2026-11-27). Returns how many fragments
+    were switched; never raises -- any doubt keeps the substitute.
+
+    A group (one op's fragments in one original font) switches as a whole or
+    not at all, so a line is never half original, half substitute. Safe means:
+    the font is an embedded TrueType/OpenType program MuPDF can load, its cmap
+    maps every character of the new text AND the characters it already shows
+    on this page, and the new text's width stays within 3 % (0.5 pt) of the
+    width the layout was computed with."""
+    from app.config import settings
+
+    if not getattr(settings, "editor_reuse_original_fonts", True):
+        return 0
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for fragment in fragments:
+        src = fragment.get("src_font")
+        if src:
+            groups.setdefault((str(fragment.get("_op", "")), src), []).append(fragment)
+    if not groups:
+        return 0
+    shown: dict[str, str] = {}
+    for _block, line in page.all_lines():
+        for span, char in line.chars:
+            if span.synthetic or not _visible(char):
+                continue
+            seen = shown.get(span.font, "")
+            if len(seen) < REUSE_CMAP_SAMPLE and char.c not in seen:
+                shown[span.font] = seen + char.c
+    paths: dict[str, str | None] = {}
+    switched = 0
+    for (_op, src), members in groups.items():
+        try:
+            if src not in paths:
+                path = doc.original_font_path(index, src)
+                sample = shown.get(src, "")
+                if path is not None and (not sample or not adapter.font_has_glyphs(path, sample)):
+                    path = None  # empty sample or cmap does not know the font's own text
+                paths[src] = path
+            path = paths[src]
+            if path is None:
+                continue
+            widths = []
+            for fragment in members:
+                text = fragment["text"]
+                if not adapter.font_has_glyphs(path, text):
+                    raise LookupError("glyph missing")
+                size = float(fragment["size"])
+                width = adapter.text_length(path, text, size)
+                if "layout_right" in fragment and fragment["x"] + width > fragment["layout_right"] + 0.05:
+                    raise LookupError("original font exceeds the selected text box")
+                laid_out = float(fragment.get("width") or adapter.text_length(fragment["font_path"], text, size))
+                if abs(width - laid_out) > max(REUSE_WIDTH_TOLERANCE_PT, REUSE_WIDTH_TOLERANCE * laid_out):
+                    raise LookupError("metrics differ")
+                if not str(fragment.get("_op", "")).startswith("restore:"):
+                    candidate = {**fragment, "font_path": path, "width": width}
+                    if _outside_page([candidate], (page.width, page.height)):
+                        raise LookupError("the original font reaches beyond the page")
+                widths.append(width)
+        except Exception:  # noqa: BLE001 - keep the substitute
+            continue
+        for fragment, width in zip(members, widths):
+            fragment["font_path"] = path
+            fragment["width"] = width
+            switched += 1
+    return switched
 
 
 def _split(ops: list):
@@ -288,6 +391,24 @@ def _removed_field_names(doc, plan: PagesPlan, fields: list) -> set[str]:
     return forms.names_on_pages(doc, [plan.base_uids.index(uid) for uid in plan.deleted])
 
 
+def _incremental_allowed(redacts: list, images: list, plan: PagesPlan) -> bool:
+    """May this commit be saved as an incremental update (2026-11-27)?
+
+    Off by default (`EDITOR_INCREMENTAL_SAVE=false`, 2026-12-01): an
+    incremental update keeps what it replaces recoverable inside the file (an
+    old form or link value -- a privacy problem for SSNs), and the original
+    upload is kept as version 1 whatever this says. When switched on it is
+    still never used for redactions, image removals, or page
+    insert/delete/move operations: those always rewrite the file cleanly."""
+    from app.config import settings
+
+    if not getattr(settings, "editor_incremental_save", False):
+        return False
+    if redacts or images or plan.deleted or plan.inserted:
+        return False
+    return plan.final_uids == plan.base_uids
+
+
 def apply_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> EngineResult:
     text, redacts, images, page_ops, links, fields = _split(ops)
     plan = plan_pages(_base_uids(page_refs), page_ops)
@@ -295,7 +416,8 @@ def apply_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> EngineRe
     warnings: list[dict] = []
     substituted: list[dict] = []
     extra = {"redactions": [], "images_removed": 0}
-    with adapter.Doc(pdf_bytes) as doc:
+    incremental = _incremental_allowed(redacts, images, plan)
+    with adapter.Doc(pdf_bytes, incremental=incremental) as doc:
         warnings.extend(doc.warnings)
         wrote = _content_pass(doc, page_refs, plan, text, redacts, images, warnings, regions, substituted, extra)
         removed_names = _removed_field_names(doc, plan, fields)
@@ -306,7 +428,7 @@ def apply_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> EngineRe
         forms.apply_field_ops(doc, plan.final_uids, fields, removed_names=removed_names,
                               deleted_uids=plan.deleted, warnings=warnings, regions=regions)
         doc.set_page_ids(plan.final_uids)
-        data = doc.save(subset_fonts=wrote)
+        data = doc.save(subset_fonts=wrote, incremental=incremental)
     with adapter.Doc(data) as out:
         pages = [out.page_info(i) for i in range(out.page_count)]
     return EngineResult(
@@ -325,6 +447,25 @@ def apply_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> EngineRe
     )
 
 
+def check_text_fit(pdf_bytes: bytes, index: int, digest: str, ops: list[TextOp]) -> dict:
+    """Check layout and font choice against the source page without changing the draft."""
+    from app.services.pdf_engine.inspect import page_text_model
+
+    page = page_text_model(lambda: pdf_bytes, index, digest)
+    try:
+        plan = plan_page(page, ops)
+    except errors.EngineError as exc:
+        return {"fits": False, "code": exc.code, "op_id": exc.details.get("op_id"),
+                "reason": exc.details.get("reason")}
+    fragments = [fragment for fragment in plan.fragments if fragment["text"].strip()]
+    font = "none"
+    if fragments:
+        with adapter.Doc(pdf_bytes) as doc:
+            reused = reuse_original_fonts(doc, index, page, fragments)
+        font = "original" if reused == len(fragments) else "mixed" if reused else "editor"
+    return {"fits": True, "font": font, "warnings": [w["code"] for w in plan.warnings]}
+
+
 def validate_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> tuple[list[dict], list[dict]]:
     """Plan every op without writing: (problems [{id, reason}], warnings).
 
@@ -336,6 +477,16 @@ def validate_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> tuple
     """
     problems: list[dict] = []
     warnings: list[dict] = []
+    def record_text_error(exc, op_id):
+        if exc.code == errors.TEXT_OVERFLOW:
+            entry = {"op_id": op_id, "code": exc.code, **_numbers(exc.details)}
+            if entry not in warnings:
+                warnings.append(entry)
+        else:
+            entry = {"id": op_id, "reason": exc.code}
+            if entry not in problems:
+                problems.append(entry)
+
     text, redacts, images, page_ops, links, fields = _split(ops)
     try:
         plan = plan_pages(_base_uids(page_refs), page_ops)
@@ -343,6 +494,9 @@ def validate_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> tuple
         problems.append({"id": exc.details.get("op_id"), "reason": exc.code})
         plan = plan_pages(_base_uids(page_refs), [])
     groups = group_by_page(text)
+    from app.services.pdf_engine.inspect import page_text_model
+
+    digest = adapter.sha256_hex(pdf_bytes)
     with adapter.Doc(pdf_bytes) as doc:
         warnings.extend(doc.warnings)
         for uid, page_ops_ in groups.items():
@@ -354,21 +508,30 @@ def validate_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> tuple
             except errors.EngineError:
                 problems.extend({"id": op.id, "reason": errors.UNKNOWN_PAGE} for op in page_ops_)
                 continue
-            page = doc.page_text(index)
+            # 2026-11-27: the text model of an unchanged base version is cached
+            # by hash (the same cache the editor's text endpoint fills), so an
+            # autosave no longer re-extracts every touched page.
+            page = page_text_model(pdf_bytes, index, digest)
+            try:
+                warnings.extend(plan_page(page, page_ops_).warnings)
+                continue
+            except errors.EngineError as exc:
+                record_text_error(exc, exc.details.get("op_id", page_ops_[0].id))
+            if len(page_ops_) == 1:
+                continue
+            # A failing batch may contain additional invalid targets. Keep
+            # reporting them so users can repair the draft in a single pass.
             for op in page_ops_:
                 try:
                     text_plan = plan_page(page, [op])
                     warnings.extend(text_plan.warnings)
                 except errors.EngineError as exc:
-                    if exc.code == errors.TEXT_OVERFLOW:
-                        warnings.append({"op_id": op.id, "code": exc.code, **_numbers(exc.details)})
-                    else:
-                        problems.append({"id": op.id, "reason": exc.code})
+                    record_text_error(exc, op.id)
             try:
                 plan_page_targets_unique(page, page_ops_)
             except errors.EngineError as exc:
                 if exc.code == errors.DUPLICATE_TARGET:
-                    problems.append({"id": exc.details.get("op_id"), "reason": exc.code})
+                    record_text_error(exc, exc.details.get("op_id"))
         for op in [*redacts, *images]:
             if op.page_uid in plan.deleted:
                 warnings.append({"code": "op_on_removed_page", "op_id": op.id})

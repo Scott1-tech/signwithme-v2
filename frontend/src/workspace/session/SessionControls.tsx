@@ -14,7 +14,7 @@ export const STATUS_TEXT: Record<SessionStatus, string> = {
   idle: '',
   starting: 'Opening…',
   saving: 'Saving…',
-  saved: 'All changes saved',
+  saved: 'Draft saved',
   dirty: 'Unsaved changes',
   offline: 'Offline — retrying…',
   conflict: 'Conflict — not saved',
@@ -30,22 +30,99 @@ export const CAPABILITY_REASON: Record<string, string> = {
 
 export const FINALIZE_WHILE_EDITING = 'Save or cancel your edits first';
 
+export const WARNING_LABELS: Record<string, string> = {
+  original_font_reused: 'Kept the document’s original font.',
+  text_shrunk: 'The edited text was reduced to fit its box.',
+  text_overflow: 'Review the fit of the highlighted text.',
+  neighbor_glyphs_redrawn: 'Nearby text was redrawn cleanly to fit your edit.',
+  neighbor_glyphs_lost: 'Some overlapping decorative glyphs near the edit could not be redrawn.',
+  font_substituted: 'A matching substitute font was used for characters missing from the original font.',
+  pdf_repaired: 'This PDF had minor structural issues and was repaired automatically.',
+  op_on_removed_page: 'An edit on a deleted page was skipped.',
+  link_target_removed: 'A link pointing to a deleted page was removed.',
+};
+
+function warningSummary(warnings: EditSession['warnings']): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const w of warnings) {
+    const code = typeof w?.code === 'string' ? w.code : '';
+    if (!code || code === 'original_font_reused' || seen.has(code)) continue;
+    const text = WARNING_LABELS[code];
+    if (text) {
+      seen.add(code);
+      out.push(text);
+    }
+  }
+  return out;
+}
+
 const time = (ms: number) =>
   new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 
 const timeIso = (iso: string | null) => (iso ? time(new Date(iso).getTime()) : '');
 
 /**
- * The top bar's session group. Null: nothing to show. There is no «Edit PDF»
- * button any more: the review panel shows the editor itself.
+ * The top bar's session group. Null: nothing to show.
+ *
+ * `editPage` (fix 5): on the Edit page no draft exists until something is
+ * changed, so there is nothing to «Edit PDF» into -- the one green «Apply
+ * changes» button is shown from the start, and is live as soon as there is
+ * something to apply (`pending`: a text editor is open).
  */
-export function sessionControls(session: EditSession): ReactNode {
+export function sessionControls(
+  session: EditSession,
+  onApply: () => void,
+  options: { editPage?: boolean; pending?: boolean } = {},
+): ReactNode {
   if (!session.available) return null;
   const caps = session.capabilities;
   // F2b (§11 Q2): a fill-only user (`can_fill`) gets Save / Cancel once filling a field started the session.
   const filling = session.mode === 'edit' && Boolean((caps as { can_fill?: boolean } | null)?.can_fill);
   if (caps && !caps.can_edit && caps.reason === 'not_permitted' && !filling) return null;
-  if (session.mode === 'view') return null;
+  if (session.mode === 'view') {
+    const blockedReason = caps && !caps.can_edit ? (CAPABILITY_REASON[caps.reason ?? ''] ?? 'Editing is unavailable') : null;
+    if (options.editPage && !blockedReason) {
+      const ready = Boolean(options.pending) && session.status !== 'starting';
+      return (
+        <>
+        <button
+          key="apply"
+          type="button"
+          className="sj-btn sj-btn--primary"
+          data-testid="editor-save"
+          data-draft="none"
+          disabled={!ready}
+          title={ready
+            ? 'Apply your changes to a new PDF version and keep the original upload'
+            : 'Nothing to apply yet. Nothing is saved until you change something.'}
+          onClick={onApply}
+        >
+          <span className="sj-btn__label">Apply changes</span>
+        </button>
+        </>
+      );
+    }
+    return (
+      <>
+        <button
+          type="button"
+          className="sj-btn sj-btn--primary"
+          data-testid="editor-edit"
+          disabled={Boolean(blockedReason) || session.status === 'starting'}
+          title={blockedReason ?? 'Edit this PDF without modifying the original uploaded file'}
+          onClick={() => void session.start()}
+        >
+          <span className="sj-btn__label">{session.status === 'starting' ? 'Opening…' : 'Edit PDF'}</span>
+        </button>
+        {blockedReason && (
+          <span className="sj-topbar__reason" title={blockedReason}>
+            {blockedReason}
+          </span>
+        )}
+      </>
+    );
+  }
   const busy = session.status === 'committing' || session.status === 'starting';
   return (
     <>
@@ -59,14 +136,15 @@ export function sessionControls(session: EditSession): ReactNode {
         {STATUS_TEXT[session.status]}
       </span>
       <button
+        key="apply"
         type="button"
         className="sj-btn sj-btn--primary"
         data-testid="editor-save"
         disabled={busy || session.status === 'conflict'}
-        title="Save the edits as a new version of the document"
-        onClick={() => void session.save()}
+        title="Apply your draft to a new PDF version and keep the original upload"
+        onClick={onApply}
       >
-        <span className="sj-btn__label">{session.status === 'committing' ? 'Saving…' : 'Save changes'}</span>
+        <span className="sj-btn__label">{session.status === 'committing' ? 'Applying…' : 'Apply changes'}</span>
       </button>
       <button
         type="button"
@@ -87,10 +165,11 @@ interface BannerProps {
   markup: MarkupSync;
   committed: CommitNotice | null;
   onDismissCommitted: () => void;
+  nextStep?: { label: string; open: () => void };
 }
 
 /** The banners that stay until something answers them. */
-export function SessionBanners({ session, markup, committed, onDismissCommitted }: BannerProps) {
+export function SessionBanners({ session, markup, committed, onDismissCommitted, nextStep }: BannerProps) {
   const recovery = session.recovery;
   return (
     <>
@@ -158,7 +237,7 @@ export function SessionBanners({ session, markup, committed, onDismissCommitted 
               ? `Saved as version ${committed.out.version.version_no}.`
               : 'Saved (the document’s text did not change).'}
             {committed.out.review_reset && (
-              <strong data-testid="session-review-reopened"> Review reopened: the contract must be reviewed and approved again.</strong>
+              <strong data-testid="session-review-reopened"> The edited version has a fresh review record.</strong>
             )}
             {committed.signaturesRemoved > 0 && (
               <span data-testid="session-signatures-removed">
@@ -167,9 +246,21 @@ export function SessionBanners({ session, markup, committed, onDismissCommitted 
               </span>
             )}
           </span>
+          {nextStep && (
+            <button type="button" className="sj-btn sj-btn--primary" onClick={nextStep.open}>{nextStep.label}</button>
+          )}
           <button type="button" className="sj-btn" aria-label="Dismiss" onClick={onDismissCommitted}>
             ×
           </button>
+        </div>
+      )}
+      {session.mode === 'edit' && warningSummary(session.warnings).length > 0 && (
+        <div className="alert alert--info sj-warnings" role="status" data-testid="session-warnings">
+          {warningSummary(session.warnings).map((msg) => (
+            <span key={msg} className="sj-warnings__item">
+              {msg}
+            </span>
+          ))}
         </div>
       )}
       {markup.error && (

@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import logging
 import datetime as dt
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
+from threading import Lock
 from dataclasses import dataclass, field as dc_field
 from typing import Any
 
@@ -35,6 +37,26 @@ from app.services.geometry import BBox
 from app.services.validators import is_blank, normalize_text
 
 logger = logging.getLogger(__name__)
+
+_PAGE_RESULTS = OrderedDict()
+_PAGE_RESULTS_LOCK = Lock()
+
+
+def _cached_page(key, read):
+    """Cache derived values only. Page objects and PDF file handles stay local to a read."""
+    if key is None:
+        return read()
+    with _PAGE_RESULTS_LOCK:
+        if key in _PAGE_RESULTS:
+            _PAGE_RESULTS.move_to_end(key)
+            return _PAGE_RESULTS[key]
+    value = read()
+    with _PAGE_RESULTS_LOCK:
+        _PAGE_RESULTS[key] = value
+        _PAGE_RESULTS.move_to_end(key)
+        while len(_PAGE_RESULTS) > 512:
+            _PAGE_RESULTS.popitem(last=False)
+    return value
 
 # Crops are padded slightly: contractors rarely write exactly inside the ruled box.
 CROP_PADDING = 2.0
@@ -145,6 +167,21 @@ class TextLayerReport:
 
 
 class PdfParser:
+    def __init__(self):
+        self._cache_sources = {}
+
+    def cache_source(self, path, file_hash, schema, *, namespace, page_hashes=None):
+        if file_hash:
+            schema_hash = hashlib.sha256(json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()).digest()
+            self._cache_sources[path] = (namespace, file_hash, schema_hash, page_hashes or {})
+
+    def _page_key(self, path, position, kind, origin=None):
+        source = self._cache_sources.get(path)
+        if source is None:
+            return None
+        namespace, file_hash, schema_hash, page_hashes = source
+        return (namespace, kind, page_hashes.get(position, file_hash), position, schema_hash, origin)
+
     def page_count(self, pdf_path: str) -> int:
         with pdfplumber.open(pdf_path) as pdf:
             return len(pdf.pages)
@@ -161,7 +198,8 @@ class PdfParser:
             total = len(pdf.pages)
             for number, page in enumerate(pdf.pages, start=1):
                 try:
-                    if len(page.chars) < MIN_CHARS_PER_TEXT_PAGE:
+                    if _cached_page(self._page_key(pdf_path, number, "ocr"),
+                                    lambda: len(page.chars) < MIN_CHARS_PER_TEXT_PAGE):
                         empty.append(number)
                 finally:
                     page.close()  # free the parsed page (memory on small instances)
@@ -194,23 +232,28 @@ class PdfParser:
                 if position is None or not 1 <= position <= len(pdf.pages):
                     continue
                 page = pdf.pages[position - 1]
-                context = _PageContext(page)
                 page_widgets = widgets.get(position) or []
-                for field in page_schema.get("fields", []):
-                    try:
-                        extracted = self._extract_field(context, field, page_number)
-                        if page_widgets:
-                            extracted = _with_widget_value(extracted, field, page_widgets)
-                    except Exception:  # never let one bad region abort the document
-                        logger.exception("Failed to extract field %s", field.get("field_id"))
-                        extracted = ExtractedField(
-                            field_id=field.get("field_id", "unknown"),
-                            field_type=field.get("field_type", "text_line"),
-                            page=page_number,
-                        )
-                    results[extracted.field_id] = extracted.to_dict()
-                page.close()  # free the parsed page (memory on small instances)
+                try:
+                    values = _cached_page(self._page_key(pdf_path, position, "fields", page_number),
+                                          lambda: self._page_fields(page, page_schema, page_number, page_widgets))
+                    results.update(copy.deepcopy(values))
+                finally:
+                    page.close()
         return results
+
+    def _page_fields(self, page, page_schema, page_number, widgets):
+        context = _PageContext(page)
+        values = {}
+        for field in page_schema.get("fields", []):
+            try:
+                extracted = self._extract_field(context, field, page_number)
+                if widgets:
+                    extracted = _with_widget_value(extracted, field, widgets)
+            except Exception:  # one malformed region must not abort the document
+                logger.exception("Failed to extract field %s", field.get("field_id"))
+                extracted = ExtractedField(field.get("field_id", "unknown"), field.get("field_type", "text_line"), page_number)
+            values[extracted.field_id] = extracted.to_dict()
+        return values
 
     # -- template baseline ---------------------------------------------------
 
@@ -323,8 +366,8 @@ class PdfParser:
         document; the contract's pages are compared in TEMPLATE order. Absent =
         identity, the behaviour before v2.
         """
-        template = _document_fingerprint(template_pdf_path, field_schema)
-        contract = _document_fingerprint(contract_pdf_path, field_schema, page_map)
+        template = _document_fingerprint(template_pdf_path, field_schema, cache_key=self._page_key)
+        contract = _document_fingerprint(contract_pdf_path, field_schema, page_map, cache_key=self._page_key)
         page_total = max(len(template["pages"]), len(contract["pages"]))
         similarities = [
             _dice(template["pages"][index], contract["pages"][index])
@@ -1002,17 +1045,19 @@ def _mapped(page_number: int, page_map: dict[int, int | None] | None) -> int | N
 
 
 def _document_fingerprint(
-    pdf_path: str, field_schema: dict, page_map: dict[int, int | None] | None = None
+    pdf_path: str, field_schema: dict, page_map: dict[int, int | None] | None = None, *, cache_key=None
 ) -> dict:
     """Per-page text tokens and per-signature-slot image hashes.
 
     With `page_map` the pages come back in TEMPLATE order (a removed page is an
     empty page) and slots are looked up at their mapped position."""
     slots_by_page: dict[int, list[dict]] = {}
+    origins = {}
     for page_schema in field_schema.get("pages", []):
         position = _mapped(int(page_schema.get("page_number", 0)), page_map)
         if position is None:
             continue
+        origins[position] = page_schema.get("page_number")
         slots_by_page[position] = [
             field for field in page_schema.get("fields", []) if field.get("field_type") == "signature"
         ]
@@ -1021,19 +1066,11 @@ def _document_fingerprint(
     with pdfplumber.open(pdf_path) as pdf:
         for number, page in enumerate(pdf.pages, start=1):
             try:
-                pages.append(Counter((page.extract_text() or "").replace("_", "").split()))
                 slots = slots_by_page.get(number) or []
-                if not slots:
-                    continue
-                images = [
-                    (BBox.from_pdfplumber(image["x0"], image["top"], image["x1"], image["bottom"]), image)
-                    for image in page.images
-                ]
-                for field in slots:
-                    bbox = BBox.from_dict(field["bbox"])
-                    signatures[field["field_id"]] = {
-                        _image_hash(image) for box, image in images if box.overlaps(bbox)
-                    }
+                key = cache_key(pdf_path, number, "fingerprint", origins.get(number)) if cache_key else None
+                tokens, marks = _cached_page(key, lambda: _page_fingerprint(page, slots))
+                pages.append(tokens)
+                signatures.update(marks)
             finally:
                 page.close()  # free the parsed page (memory on small instances)
     if page_map is not None:
@@ -1045,3 +1082,14 @@ def _document_fingerprint(
         ordered.extend(page for index, page in enumerate(pages, start=1) if index not in placed)
         pages = ordered
     return {"pages": pages, "signatures": signatures}
+
+
+def _page_fingerprint(page, slots):
+    tokens = Counter((page.extract_text() or "").replace("_", "").split())
+    marks = {}
+    if slots:
+        images = [(BBox.from_pdfplumber(i["x0"], i["top"], i["x1"], i["bottom"]), i) for i in page.images]
+        for field in slots:
+            bbox = BBox.from_dict(field["bbox"])
+            marks[field["field_id"]] = {_image_hash(i) for box, i in images if box.overlaps(bbox)}
+    return tokens, marks

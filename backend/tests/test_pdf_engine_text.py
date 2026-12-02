@@ -171,6 +171,37 @@ def test_no_white_box_on_a_coloured_background():
 LONG = "This replacement is far too long to fit on one line of the original box at all"
 
 
+def test_preserve_layout_keeps_the_page_and_selected_line_geometry():
+    src = _form_pdf()
+    label = "Some other line of text here"
+    _, before = _line(src, label)
+    result = E.apply_ops(src, REFS, [_op(src, label, "Updated contract", fit="preserve")])
+    _, after = _line(result.pdf_bytes, "Updated contract")
+    assert after.baseline == pytest.approx(before.baseline, abs=0.05)
+    assert after.bbox[0] == pytest.approx(before.bbox[0], abs=0.05)
+    assert all(s.size == pytest.approx(11) for s in after.spans if not s.synthetic)
+    import pymupdf
+    with pymupdf.open(stream=src, filetype="pdf") as original, pymupdf.open(stream=result.pdf_bytes, filetype="pdf") as edited:
+        assert len(original) == len(edited)
+        for a, b in zip(original, edited):
+            assert (a.mediabox, a.cropbox, a.rotation) == (b.mediabox, b.cropbox, b.rotation)
+
+
+def test_preserve_layout_refuses_an_extra_line_even_in_a_tall_box():
+    src = _form_pdf()
+    label = "Some other line of text here"
+    _, line = _line(src, label)
+    x0, y0, x1, y1 = line.bbox
+    box = (x0, y0, x1, y1 + 24)
+    op = _op(src, label, "Short\nSecond line", box=box, fit="preserve")
+    with pytest.raises(E.EngineError) as caught:
+        E.apply_ops(src, REFS, [op])
+    assert caught.value.code == "text_overflow" and caught.value.details["reason"] == "layout"
+    problems, warnings = E.validate_ops(src, REFS, [op])
+    assert not problems and any(w.get("reason") == "layout" for w in warnings)
+    assert E.apply_ops(src, REFS, [_op(src, label, "Short\nSecond line", box=box, fit="wrap")]).pdf_bytes
+
+
 def test_wrap_that_overflows_is_refused_with_the_size_of_the_problem():
     src = _form_pdf()
     with pytest.raises(E.EngineError) as caught:
@@ -190,11 +221,125 @@ def test_shrink_fits_by_reducing_the_size():
     assert sizes and max(sizes) < 11.0 and min(sizes) >= 6.0
 
 
+# -- 2026-12-01 (fix 1): the editor sends a box widened to the page margin ---------------
+
+PAGE_W = letter[0]
+MARGIN = 20.0
+
+
+def _to_margin(pdf, text):
+    """The box the editor sends for an edit whose box the user did not set:
+    the line's own place, widened to the page's right margin."""
+    _block, line = _line(pdf, text)
+    x0, y0, x1, y1 = line.bbox
+    return (x0, y0, max(x1, PAGE_W - MARGIN), y1)
+
+
+def test_words_added_to_a_line_have_no_room_in_its_own_box():
+    """What used to be sent: the line's own box. The added words cannot stay
+    on the line there."""
+    src = _form_pdf()
+    label = "Some other line of text here"
+    with pytest.raises(E.EngineError) as caught:
+        E.apply_ops(src, REFS, [_op(src, label, label + " (edited)", fit="preserve")])
+    assert caught.value.code == "text_overflow"
+
+
+def test_words_added_to_a_line_extend_it_to_the_right_in_the_margin_box():
+    src = _form_pdf()
+    label = "Some other line of text here"
+    _block, before = _line(src, label)
+    op = _op(src, label, label + " (edited)", box=_to_margin(src, label), fit="shrink")
+    assert E.validate_ops(src, REFS, [op]) == ([], [])
+    result = E.apply_ops(src, REFS, [op])
+    # Saved as typed: same size, no shrinking, nothing reported as not fitting.
+    assert not any(w.get("code") in ("text_shrunk", "text_overflow") for w in result.warnings)
+    assert compact(label + " (edited)") in compact(plumber_text(result.pdf_bytes))
+    new = [c for c in _plumber_chars(result.pdf_bytes) if "Liberation" in c["fontname"] and c["text"].strip()]
+    assert new and {round(c["size"], 1) for c in new} == {11.0}
+    # The new words are on the SAME line, right after the words that were kept.
+    assert len({round(c["top"]) for c in new}) == 1
+    assert min(c["x0"] for c in new) >= before.bbox[2] - 2.0
+    # ... which are still the page's own glyphs (the line's first letter, not redrawn).
+    kept = [c for c in _plumber_chars(result.pdf_bytes) if "Helvetica" in c["fontname"] and c["text"] == "S"]
+    assert any(abs(c["x0"] - 72) < 0.01 for c in kept)
+    # The other lines of the page are where they were.
+    for other in ("INDEPENDENT CONTRACTOR AGREEMENT", "Left words", "Right words"):
+        _b, was = _line(src, other)
+        _b, now = _line(result.pdf_bytes, other)
+        assert now.bbox == pytest.approx(was.bbox, abs=0.05)
+
+
+def test_a_line_that_reaches_the_margin_wraps_and_is_kept_with_a_warning():
+    """Never refused for lack of room: text too long for one line even at the
+    smallest size is written at its own size, wrapped at the margin."""
+    def draw(pdf, _index):
+        pdf.setFont("Helvetica", 11)
+        pdf.drawString(72, 500, "Short line")
+
+    src = reportlab_pdf(draw)
+    long_text = "Every added word is kept. " * 30
+    op = _op(src, "Short line", long_text.strip(), box=_to_margin(src, "Short line"), fit="shrink")
+    result = E.apply_ops(src, REFS, [op])
+    assert any(w.get("code") == "text_overflow" and w.get("op_id") == op.id for w in result.warnings)
+    assert not any(w.get("code") == "text_shrunk" for w in result.warnings)
+    new = [c for c in _plumber_chars(result.pdf_bytes) if "Liberation" in c["fontname"] and c["text"].strip()]
+    assert {round(c["size"], 1) for c in new} == {11.0}
+    assert len({round(c["top"]) for c in new}) >= 2  # wrapped
+    assert max(c["x1"] for c in new) <= PAGE_W - MARGIN + 0.5  # at the margin, not past it
+    assert compact("Every added word is kept.") * 30 in compact(plumber_text(result.pdf_bytes))
+    # The live check says the same thing without changing anything.
+    from app.services.pdf_engine.apply import check_text_fit
+
+    fit = check_text_fit(src, 0, adapter.sha256_hex(src), [op])
+    assert fit["fits"] is True and "text_overflow" in fit["warnings"]
+
+
+def test_the_margin_box_still_refuses_a_real_overlap():
+    """«Right words» stands on the same row: text that would run into it even
+    at the smallest size is a real overlap, and stays one."""
+    src = _form_pdf()
+    longer = "Left words that now go on for so long that they must reach the words on their right"
+    op = _op(src, "Left words", longer, box=_to_margin(src, "Left words"), fit="shrink")
+    with pytest.raises(E.EngineError) as caught:
+        E.apply_ops(src, REFS, [op])
+    assert caught.value.code == "text_overflow" and caught.value.details["reason"] == "collision"
+    # The user can still let it overlap: the edit is not lost.
+    from dataclasses import replace
+    result = E.apply_ops(src, REFS, [replace(op, fit="overflow")])
+    assert any(w.get("code") == "text_overflow" for w in result.warnings)
+
+
+def test_a_short_addition_next_to_other_words_is_shrunk_not_refused():
+    src = _form_pdf()
+    op = _op(src, "Left words", "Left words got much longer", box=_to_margin(src, "Left words"), fit="shrink")
+    result = E.apply_ops(src, REFS, [op])
+    assert any(w.get("code") == "text_shrunk" for w in result.warnings)
+    right = [c for c in _plumber_chars(result.pdf_bytes) if c["text"] == "R" and "Helvetica" in c["fontname"]]
+    assert any(abs(char["x0"] - 160) < 0.01 for char in right)  # the neighbour did not move
+
+
 def test_overflow_writes_everything_and_warns():
     src = _form_pdf()
     result = E.apply_ops(src, REFS, [_op(src, "Some other line of text here", LONG, fit="overflow")])
     assert any(w.get("code") == "text_overflow" for w in result.warnings)
     assert "farto" in compact(plumber_text(result.pdf_bytes)).replace("_", "")
+
+
+@pytest.mark.parametrize("fit", ["wrap", "shrink", "overflow"])
+def test_footer_cannot_save_words_below_the_page(fit):
+    def draw(canvas, _page):
+        canvas.setFont("Helvetica", 11)
+        canvas.drawString(528, 15, "Ref.")
+    pdf = reportlab_pdf(draw)
+    _, line = _line(pdf, "Ref.")
+    x0, y0, _, y1 = line.bbox
+    op = _op(pdf, "Ref.", "The last words must stay on the printed page. " * 4,
+             box=(x0, y0, 611, y1), fit=fit)
+    with pytest.raises(E.EngineError) as exc:
+        E.apply_ops(pdf, REFS, [op])
+    assert exc.value.code == "text_overflow"
+    assert exc.value.details["reason"] == "page_edge"
 
 
 def test_multi_line_box_wraps_inside_the_box():
@@ -220,6 +365,25 @@ def test_collision_with_neighbouring_text_is_refused_or_warned():
     # The neighbour never moves: its original glyphs are still where they were.
     right = [c for c in _plumber_chars(result.pdf_bytes) if c["text"] == "R" and "Helvetica" in c["fontname"]]
     assert any(abs(char["x0"] - 160) < 0.01 for char in right)
+
+
+def test_two_edits_on_one_row_check_their_final_positions():
+    src = _form_pdf()
+    left = _op(src, "Left words", "Left words got much longer", box=_wide(src, "Left words", 300))
+    right = _op(src, "Right words", "Right word", op_id="op2")
+    with pytest.raises(E.EngineError) as caught:
+        E.apply_ops(src, REFS, [left, right])
+    assert caught.value.details["reason"] == "collision"
+    problems, warnings = E.validate_ops(src, REFS, [left, right])
+    assert not problems and any(w.get("op_id") == left.id and w.get("reason") == "collision" for w in warnings)
+
+    from dataclasses import replace
+    result = E.apply_ops(src, REFS, [replace(left, fit="shrink"), right])
+    assert any(w.get("code") == "text_shrunk" for w in result.warnings)
+    x0, y0, x1, y1 = right.bbox
+    moved = replace(right, box=(x0 + 150, y0, x1 + 150, y1))
+    assert E.validate_ops(src, REFS, [left, moved]) == ([], [])
+    assert E.apply_ops(src, REFS, [left, moved]).pdf_bytes
 
 
 # -- refusals ----------------------------------------------------------------------------

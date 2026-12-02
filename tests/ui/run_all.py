@@ -43,6 +43,7 @@ SUITES = [
     # F1b: the edit session, editing the PDF's own text, markup on the server.
     ("session", "test_session"),
     ("textedit2", "test_text_edit_v2"),
+    ("texteditsejda", "test_text_edit_sejda"),
     ("markupmig", "test_markup_migration"),
     # F2: the rest of the editor's interface (B2 live).
     ("textbox", "test_textbox"),

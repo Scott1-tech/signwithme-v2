@@ -157,6 +157,7 @@ const toggleKey = (menu: ToolMenu) => `menu:${menu}:toggle`;
  */
 
 interface Props {
+  simpleEditing?: boolean;
   /** The document column the panel floats in (`.workspace__stage`). */
   stageRef: RefObject<HTMLElement>;
   tools: readonly ToolDefinition[];
@@ -183,6 +184,7 @@ interface Props {
 const MORE_FALLBACK_PX = 84;
 
 export function FloatingToolbar({
+  simpleEditing = false,
   stageRef,
   tools,
   toolId,
@@ -192,6 +194,8 @@ export function FloatingToolbar({
   menuExtras,
   onlyGroups,
 }: Props) {
+  const [allTools, setAllTools] = useState(false);
+  const basics = simpleEditing && !allTools;
   const panelRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLSpanElement>(null);
@@ -204,8 +208,11 @@ export function FloatingToolbar({
   /** The property groups that apply right now (W4: `stroke` / `fill` come and go). */
   const groups = useMemo(() => {
     const all = propertyGroupsFor(properties.kind, Boolean(properties.editor));
+    if (basics && (toolId === 'edit-text' || (toolId === 'select' && !properties.hasSelection))) {
+      return all.filter((id) => id === 'history');
+    }
     return onlyGroups ? all.filter((id) => onlyGroups.includes(id)) : all;
-  }, [properties.kind, properties.editor, onlyGroups]);
+  }, [properties.kind, properties.editor, properties.hasSelection, onlyGroups, basics, toolId]);
   const floating = useFloatingPanel(stageRef, panelRef);
   const { placement, dragPosition, narrow, stageSize } = floating;
 
@@ -358,6 +365,7 @@ export function FloatingToolbar({
     setVisibleCount((current) => (current === fit ? current : fit));
   }, [
     compact,
+    basics,
     tools.length,
     inlineProps,
     mode,
@@ -397,6 +405,13 @@ export function FloatingToolbar({
 
   /** The row: plain tools, and ONE item per drop-down, at its first member's place. */
   const rowItems = useMemo<RowItem[]>(() => {
+    if (basics) {
+      const ids = new Set<ToolId>(['edit-text', 'textbox', 'select', toolId]);
+      return Array.from(ids).flatMap((id) => {
+        const tool = tools.find((entry) => entry.id === id);
+        return tool ? [{ type: 'tool' as const, tool }] : [];
+      });
+    }
     const items: RowItem[] = [];
     // F2: «Whiteout ▾ Redact» -- without Redact (no editor) Whiteout stays F1a's plain button.
     const members = new Map<ToolMenu, number>();
@@ -415,7 +430,7 @@ export function FloatingToolbar({
       else items.push({ type: 'menu', menu: tool.menu, tools: [tool] });
     });
     return items;
-  }, [tools, menuExtras]);
+  }, [tools, basics, toolId]);
 
   /** The member each drop-down shows (and its main half arms): the one used last. */
   const [lastInMenu, setLastInMenu] = useState<Partial<Record<ToolMenu, ToolId>>>({});
@@ -526,9 +541,9 @@ export function FloatingToolbar({
   const stopOf = useCallback(
     (id: ToolId): string => {
       const menu = tools.find((tool) => tool.id === id)?.menu;
-      return menu && !collapsed ? menuKey(menu) : id;
+      return menu && !collapsed && !basics ? menuKey(menu) : id;
     },
-    [tools, collapsed],
+    [tools, collapsed, basics],
   );
 
   const shownItems: RowItem[] = collapsed
@@ -717,6 +732,7 @@ export function FloatingToolbar({
       className={classes}
       style={style}
       data-testid="editor-toolbar"
+      data-basics={basics || undefined}
       data-mode={mode}
       data-orientation={vertical ? 'vertical' : 'horizontal'}
       data-edge={vertical ? (placement.edge ?? 'left') : undefined}
@@ -945,6 +961,12 @@ export function FloatingToolbar({
           })}
         </div>
 
+        {simpleEditing && !collapsed && (
+          <button type="button" className="editor__button edit-tool-switch"
+            aria-expanded={allTools} onClick={() => { setOpenMenu(null); setAllTools(!allTools); }}>
+            {allTools ? 'Fewer tools' : 'All tools'}
+          </button>
+        )}
         {/* F1a: «… | Shapes ▼ | Undo | Redo» -- in a wide row they follow the
             tools and never go under «More ▾»; elsewhere they are the pop-over's
             `history` group, as before. */}

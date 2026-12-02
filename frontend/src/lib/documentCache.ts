@@ -1,14 +1,10 @@
 /**
  * One download of a contract version's PDF for everything on the contract
- * page: the workspace and the PDF editor inside it (an iframe of this origin)
- * both ask here. Without it the same file travelled twice on every open and
- * three times after a save.
+ * page. Without it the same file travelled twice on every open and three
+ * times after a save.
  *
  * Only the newest request is kept, in memory, for as long as the page lives:
  * nothing is written to disk (these files carry personal data).
- *
- * The editor reaches it as `window.parent.__swmDocumentCache`
- * (`public/editor/js/contract-source.js`).
  */
 interface Entry {
   key: string;

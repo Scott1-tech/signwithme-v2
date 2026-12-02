@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { ApiError } from '../../api/client';
 import { isTextOp, type Align, type DocumentOp, type FitMode, type Hex } from '../../api/document';
 import type { EditorDocument } from '../../hooks/useContractDocument';
@@ -22,18 +23,23 @@ import { mapPointPt, UNROTATED } from '../../lib/viewport';
 import type { EditSession } from '../session/useEditSession';
 import { newOpId } from '../session/useEditSession';
 import { fetchPreview } from './previewFetch';
+import { useLiveFit } from './liveFit';
 import { TextBlockEditor, type EditorHandle } from './TextBlockEditor';
 import { TextBlockLayer, type OverflowNotice, type PendingEdit } from './TextBlockLayer';
 import { TextFloatingToolbar } from './TextFloatingToolbar';
 import {
+  autoBoxFor,
   editOf,
+  isAutoBox,
   offsetAt,
   opFor,
   opOfBlock,
   rowAt,
+  usesAutoBox,
   withBlockOp,
   wordAt,
   type BoxPt,
+  type EditResult,
   type StyleOverride,
 } from './textOps';
 import { useServerTextModel, type EditableBlock, type TextStyle } from './useServerTextModel';
@@ -54,6 +60,11 @@ import { useServerTextModel, type EditableBlock, type TextStyle } from './useSer
  *    the edit is saved;
  *  * in between → the new text in the server's face over a mask of the
  *    paper's median colour (`pending`) -- on the screen only, never sent.
+ *
+ * NOTHING ON THE SERVER UNTIL SOMETHING CHANGES (2026-12-01, fix 5). Clicking
+ * a line opens its editor without a draft: the editor then stands on the mask
+ * only (a preview needs a draft). The draft is started by the first edit that
+ * really changes something (`applyChange`), and the op goes into it.
  */
 
 interface OpenEdit {
@@ -62,6 +73,7 @@ interface OpenEdit {
   block: EditableBlock;
   opId: string;
   initialText: string;
+  initialEdit: EditResult;
   selection: [number, number];
   override: StyleOverride | null;
   box: BoxPt | null;
@@ -81,6 +93,7 @@ interface Installed {
 }
 
 interface Options {
+  inspector: HTMLDivElement | null;
   contractId: string | undefined;
   session: EditSession;
   editor: EditorDocument;
@@ -114,6 +127,7 @@ function nearestPalette(hex: string): AnnotationColor {
 }
 
 export function useTextEditing({
+  inspector,
   contractId,
   session,
   editor,
@@ -140,6 +154,7 @@ export function useTextEditing({
   const versionNo = doc?.current_version.version_no ?? null;
   const fileHash = doc?.current_version.file_hash ?? null;
   const models = useServerTextModel(contractId, versionNo, fileHash);
+  const requestModel = models.request;
   const available = editor.status === 'ready' && Boolean(doc);
   const editing = session.mode === 'edit';
 
@@ -161,6 +176,13 @@ export function useTextEditing({
   const [liveText, setLiveText] = useState('');
   const handleRef = useRef<EditorHandle | null>(null);
   const tokenRef = useRef(0);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  /** Changes waiting for the draft to start, one after another (see `applyChange`). */
+  const queueRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const waitingRef = useRef(0);
+  /** A change is waiting for the draft to start (shown: «Apply changes» stays live meanwhile). */
+  const [applying, setApplying] = useState(false);
 
   const installedRef = useRef(new Map<string, Installed>());
   const [installedVersion, setInstalledVersion] = useState(0);
@@ -168,7 +190,7 @@ export function useTextEditing({
   const fetchingRef = useRef(new Map<string, string>());
   const masksRef = useRef(new Map<string, string>());
   const [previewOverflow, setPreviewOverflow] = useState<
-    Record<string, { linesOver: number; neededH: number | null; collision: boolean }>
+    Record<string, Pick<OverflowNotice, 'linesOver' | 'neededH' | 'collision' | 'pageEdge'>>
   >({});
 
   /* -- the models of the pages on screen ------------------------------------ */
@@ -178,9 +200,9 @@ export function useTextEditing({
     if (!active) return;
     viewer.windowPages.forEach((page) => {
       const uid = uidOf(page);
-      if (uid) void models.request(uid);
+      if (uid) void requestModel(uid);
     });
-  }, [active, viewer.windowPages, uidOf, models]);
+  }, [active, viewer.windowPages, uidOf, requestModel]);
 
   /* -- ops by page ------------------------------------------------------------ */
 
@@ -268,6 +290,7 @@ export function useTextEditing({
                   linesOver: Number(cause.details.lines_over) || 0,
                   neededH: typeof cause.details.needed_h_pt === 'number' ? (cause.details.needed_h_pt as number) : null,
                   collision: cause.details.reason === 'collision',
+                  pageEdge: cause.details.reason === 'page_edge',
                 },
               }));
             }
@@ -289,11 +312,29 @@ export function useTextEditing({
     [],
   );
 
-  /** The box a commit sends: the user's, else grown to fit one row of text, else none. */
+  /** The editor chooses the box itself: the user set none, and the fit / alignment allow it. */
+  const isAuto = useCallback(
+    (edit: OpenEdit): boolean =>
+      !edit.userBox && usesAutoBox(edit.fit, edit.align) && flatSizeOf(edit.page) !== null,
+    [flatSizeOf],
+  );
+
+  /**
+   * The box a commit sends: the user's; else (fix 1, Sejda's way) the block's
+   * own place widened to the page's right margin, so added words extend the
+   * line to the right and wrap only at the margin; `preserve` keeps the
+   * block's own box, `wrap` grows it to fit one row of text.
+   */
   const boxFor = useCallback(
     (edit: OpenEdit, text: string): BoxPt | null => {
-      if (edit.userBox && edit.box) return edit.box;
+      if (edit.userBox || edit.fit === 'preserve') return edit.box;
       const block = edit.block;
+      if (usesAutoBox(edit.fit, edit.align)) {
+        const page = flatSizeOf(edit.page);
+        return page ? autoBoxFor(block, page.width) : edit.box;
+      }
+      if (edit.fit === 'shrink' || edit.fit === 'overflow') return edit.box;
+      if (text === stripIgnorable(block.text.normalize('NFC')) && !edit.override) return edit.box;
       if (text.includes('\n') || block.rows.length > 1) return edit.box;
       const style = styleOf(edit);
       const width = measureEditorText(text, style.family, style.bold, style.italic, style.size);
@@ -304,6 +345,59 @@ export function useTextEditing({
     [flatSizeOf, styleOf],
   );
 
+  const operationFor = useCallback((current: OpenEdit, value: string) => {
+    const edit = {
+      text: value, override: current.override, fit: current.fit, align: current.align, lineHeight: current.lineHeight,
+    };
+    // Nothing typed, restyled or laid out anew: no op, whatever box the editor would send with one.
+    if (!current.userBox && opFor(current.opId, current.block, { ...edit, box: null }) === null) return null;
+    return opFor(current.opId, current.block, { ...edit, box: boxFor(current, value) });
+  }, [boxFor]);
+  const liveOp = useMemo(() => open ? operationFor(open, liveText) : null, [open, liveText, operationFor]);
+  const fitCheck = useLiveFit(contractId, versionNo, liveOp);
+
+  /**
+   * One user change of the op list. Fix 5: the draft is started HERE, by the
+   * first change that is real -- not by opening the page or clicking a line.
+   * With a draft already open (and nothing waiting) the change is applied at
+   * once, as before. Otherwise the changes wait for the draft, in the order
+   * they were made; one that could not be kept (the draft did not start: the
+   * reason is on screen) says so.
+   */
+  const applyChange = useCallback(
+    (label: string, update: (list: DocumentOp[]) => DocumentOp[]): Promise<boolean> => {
+      if (waitingRef.current === 0 && sessionRef.current.mode === 'edit') {
+        sessionRef.current.changeOps(label, update);
+        void sessionRef.current.flush();
+        return Promise.resolve(true);
+      }
+      waitingRef.current += 1;
+      setApplying(true);
+      const run = async (): Promise<boolean> => {
+        try {
+          const started = await sessionRef.current.ensureEditing();
+          if (!started) {
+            setNote('That edit was not kept: editing could not start (see the message above). Try again.');
+            return false;
+          }
+          sessionRef.current.changeOps(label, update);
+          // After the render that makes the autosave active: send it now, not after the debounce.
+          window.setTimeout(() => void sessionRef.current.flush(), 0);
+          return true;
+        } finally {
+          waitingRef.current -= 1;
+          if (waitingRef.current === 0) setApplying(false);
+        }
+      };
+      const next = queueRef.current.then(run, run);
+      queueRef.current = next;
+      return next;
+    },
+    [setNote],
+  );
+  /** Resolves when every change made so far is in the draft (or was refused). */
+  const whenApplied = useCallback((): Promise<boolean> => queueRef.current, []);
+
   const commitOpen = useCallback(
     (text?: string): boolean => {
       const current = openRef.current;
@@ -311,10 +405,19 @@ export function useTextEditing({
       // Zero-width format characters (U+200B ... -- a pasted Docusign line
       // carries them) are not printed: left out, never a refusal.
       const value = stripIgnorable((text ?? handleRef.current?.read() ?? current.initialText).normalize('NFC'));
+      const initial = current.initialEdit;
+      if (value === stripIgnorable(initial.text.normalize('NFC')) && current.override === initial.override
+        && current.box === initial.box && current.fit === initial.fit && current.align === (initial.align ?? null)
+        && current.lineHeight === (initial.lineHeight ?? null)) {
+        setOpen(null);
+        setNote(null);
+        return true;
+      }
       const style = styleOf(current);
+      const op = operationFor(current, value);
       // The Liberation faces are checked here; a B2 family by the server (422 `undrawable_character`).
       const refusal =
-        value.trim() && isFontFamily(style.family)
+        op?.kind === 'text.replace' && isFontFamily(style.family)
           ? checkPrintable(value.replace(/\n/g, ' '), style.family, style.bold, style.italic)
           : null;
       if (refusal) {
@@ -322,27 +425,14 @@ export function useTextEditing({
         handleRef.current?.focus();
         return false;
       }
-      const op = opFor(current.opId, current.block, {
-        text: value,
-        override: current.override,
-        box: boxFor(current, value),
-        fit: current.fit,
-        align: current.align,
-        lineHeight: current.lineHeight,
-      });
       const key = { pageUid: current.block.pageUid, blockId: current.block.id };
-      session.changeOps(op?.kind === 'text.delete' ? 'Delete text' : 'Edit text', (list) => withBlockOp(list, key, op));
       setOpen(null);
       setNote(null);
-      void session.flush();
+      void applyChange(op?.kind === 'text.delete' ? 'Delete text' : 'Edit text', (list) => withBlockOp(list, key, op));
       return true;
     },
-    [boxFor, session, setNote, setOpen, styleOf],
+    [applyChange, operationFor, setNote, setOpen, styleOf],
   );
-
-  const cancelOpen = useCallback(() => {
-    setOpen(null);
-  }, [setOpen]);
 
   const openBlock = useCallback(
     (page: number, block: EditableBlock, point: { x: number; y: number } | null, clicks: number) => {
@@ -350,13 +440,23 @@ export function useTextEditing({
       if (openRef.current && !commitOpen()) return;
       const key = { pageUid: block.pageUid, blockId: block.id };
       const op = opOfBlock(session.opsRef.current, key);
-      const edit = editOf(block, op);
+      const saved = editOf(block, op);
+      // A box the editor chose itself (widened to the margin) is not a box set by hand.
+      const pageSize = flatSizeOf(page);
+      const auto = Boolean(saved.box && pageSize && usesAutoBox(saved.fit, saved.align) && isAutoBox(block, saved.box, pageSize.width));
+      const edit: EditResult = auto ? { ...saved, box: null } : saved;
       const text = edit.text;
       const offset = op || !point ? text.length : Math.min(text.length, offsetAt(block, point.x, point.y));
       const selection: [number, number] =
         clicks >= 3 ? rowAt(text, offset) : clicks === 2 ? wordAt(text, offset) : [offset, offset];
       const maskKey = keyOf(block.pageUid, block.id);
-      const sampled = viewer.overriddenPages.has(page) ? null : viewer.sampleColor(page, block.bbox);
+      const inDraft = sessionRef.current.mode === 'edit';
+      // Without a draft there is no preview to hide the block's own glyphs:
+      // the mask does it alone, so it is never left out (white when the
+      // paper's colour cannot be read).
+      const sampled = viewer.overriddenPages.has(page)
+        ? null
+        : viewer.sampleColor(page, block.bbox) ?? (inDraft ? null : '#ffffff');
       if (sampled) masksRef.current.set(maskKey, sampled);
       tokenRef.current += 1;
       const token = tokenRef.current;
@@ -367,6 +467,7 @@ export function useTextEditing({
         block,
         opId: op?.id ?? newOpId(),
         initialText: text,
+        initialEdit: edit,
         selection,
         override: edit.override,
         box: edit.box,
@@ -378,6 +479,9 @@ export function useTextEditing({
         previewReady: false,
         moving: false,
       });
+      // Fix 5: no draft yet -- nothing is asked of the server; the first real
+      // change starts it (`applyChange`).
+      if (!inDraft) return;
       // The page without this block, every other edit applied.
       void session
         .flush()
@@ -394,7 +498,7 @@ export function useTextEditing({
           /* the mask stays: the editor still works over it */
         });
     },
-    [commitOpen, contractId, session, setOpen, viewer],
+    [commitOpen, contractId, flatSizeOf, session, setOpen, viewer],
   );
 
   // A press anywhere outside the editor and its toolbar is «done».
@@ -410,10 +514,12 @@ export function useTextEditing({
     return () => document.removeEventListener('pointerdown', onDown, true);
   }, [open, commitOpen]);
 
-  // Leaving the tool / the session closes the editor (committing it).
+  // Leaving the tool closes the editor (committing it). The END of a session
+  // closes it too (the effect above); having no session yet does not -- an
+  // editor may be open before the draft exists (fix 5).
   useEffect(() => {
-    if ((!armed || !editing) && openRef.current) commitOpen();
-  }, [armed, editing, commitOpen]);
+    if (!armed && openRef.current) commitOpen();
+  }, [armed, commitOpen]);
 
   const changeStyle = useCallback(
     (change: StyleOverride) => {
@@ -477,12 +583,11 @@ export function useTextEditing({
 
   const fitOp = useCallback(
     (opId: string, fit: FitMode) => {
-      session.changeOps(fit === 'shrink' ? 'Shrink text to fit' : 'Allow text overlap', (list) =>
+      void applyChange(fit === 'shrink' ? 'Shrink text to fit' : 'Allow text overlap', (list) =>
         list.map((op) => (op.id === opId && op.kind === 'text.replace' ? { ...op, fit } : op)),
       );
-      void session.flush();
     },
-    [session],
+    [applyChange],
   );
 
   /* -- «Convert to real edit» (a legacy WE group) ------------------------------ */
@@ -492,10 +597,7 @@ export function useTextEditing({
       if (!group.text) return false;
       const uid = uidOf(group.whiteout.page);
       if (!uid || !contractId) return false;
-      if (!editing) {
-        const started = await session.start();
-        if (!started) return false;
-      }
+      if (!(await sessionRef.current.ensureEditing())) return false;
       const model = await models.request(uid);
       if (!model) {
         setNote('The page’s text could not be read; nothing was converted.');
@@ -532,44 +634,27 @@ export function useTextEditing({
       setNote('Converted: the line is now edited in the document itself (the white box is gone). Save changes to keep it.');
       return true;
     },
-    [contractId, editing, models, session, setNote, store, uidOf],
+    [contractId, models, session, setNote, store, uidOf],
   );
 
   /* -- what the page draws -------------------------------------------------------- */
 
   const overflowByOp = useMemo(() => {
-    const map = new Map<string, { linesOver: number; neededH: number | null; collision: boolean }>();
+    const map = new Map<string, Pick<OverflowNotice, 'linesOver' | 'neededH' | 'collision' | 'pageEdge'>>();
     session.warnings.forEach((warning) => {
       if (warning.code !== 'text_overflow' || typeof warning.op_id !== 'string') return;
       const op = session.ops.find((item) => item.id === warning.op_id);
-      if (op?.kind === 'text.replace' && op.fit === 'overflow') return;
+      if (op?.kind === 'text.replace' && op.fit === 'overflow' && warning.reason !== 'page_edge') return;
       map.set(warning.op_id, {
         linesOver: Number(warning.lines_over) || 0,
         neededH: typeof warning.needed_h_pt === 'number' ? (warning.needed_h_pt as number) : null,
         collision: warning.reason === 'collision' || (Number(warning.collisions) || 0) > 0,
+        pageEdge: warning.reason === 'page_edge',
       });
     });
     Object.entries(previewOverflow).forEach(([opId, value]) => map.set(opId, value));
     return map;
   }, [previewOverflow, session.ops, session.warnings]);
-
-  // The Sejda way: text that no longer fits its box simply runs on past it, in
-  // the same font and size -- no prompt in the user's way. Every overflowing
-  // edit is switched to `fit: 'overflow'` (what «Allow overlap» did) in one step.
-  useEffect(() => {
-    if (overflowByOp.size === 0) return;
-    const ids = new Set(
-      [...overflowByOp.keys()].filter((opId) => {
-        const op = session.ops.find((item) => item.id === opId);
-        return op?.kind === 'text.replace' && op.fit !== 'overflow';
-      }),
-    );
-    if (ids.size === 0) return;
-    session.changeOps('Text runs past its box', (list) =>
-      list.map((op) => (ids.has(op.id) && op.kind === 'text.replace' ? { ...op, fit: 'overflow' } : op)),
-    );
-    void session.flush();
-  }, [overflowByOp, session]);
 
   const renderLayer = useCallback(
     (page: number): ReactNode => {
@@ -590,7 +675,10 @@ export function useTextEditing({
           if (!block || block.id === current?.block.id) return;
           const edit = editOf(block, op);
           if (!upToDate) pending.push({ block, edit, mask: masksRef.current.get(keyOf(uid, block.id)) ?? null });
-          // No overflow prompt any more: the effect above lets such text run on.
+          const notice = overflowByOp.get(op.id);
+          if (notice && op.kind === 'text.replace') {
+            overflow.push({ opId: op.id, block, box: edit.box ?? block.bbox, fit: edit.fit, ...notice });
+          }
         });
         // A block the override hides but no op or editor shows: its own text, until the page is refreshed.
         if (installed?.hide && installed.hide !== current?.block.id && !pageOps.some((op) => isTextOp(op) && op.target.block_id === installed.hide)) {
@@ -608,6 +696,7 @@ export function useTextEditing({
         const scale = viewer.scale;
         editorNode = (
           <>
+            <div className={fitCheck?.blocked ? 'text-fit-boundary' : undefined} style={{ display: 'contents' }}>
             <TextBlockEditor
               key={current.token}
               block={current.block}
@@ -617,12 +706,12 @@ export function useTextEditing({
               initialSelection={current.selection}
               style={style}
               box={box}
+              hug={isAuto(current)}
               moving={current.moving}
               pageWidth={size.width}
               pageHeight={size.height}
               onText={setLiveText}
               onCommit={(text) => void commitOpen(text)}
-              onCancel={cancelOpen}
               onToggle={(which) => changeStyle({ [which]: !style[which] })}
               onBox={(next) => {
                 const latest = openRef.current;
@@ -630,16 +719,24 @@ export function useTextEditing({
               }}
               handleRef={handleRef}
             />
-            <TextFloatingToolbar
+            </div>
+            {inspector && createPortal(<TextFloatingToolbar
+              feedback={fitCheck}
+              fit={current.fit}
+              onFit={(fit) => {
+                const latest = openRef.current;
+                if (latest) setOpen({ ...latest, fit });
+              }}
+              onAccept={() => { commitOpen(); }}
               style={style}
               originalFont={current.block.originalFont}
               substitute={current.block.style.family}
-              anchor={{ left: box.x * scale, top: box.y * scale, bottom: (box.y + Math.max(box.h, current.block.bbox.h)) * scale }}
               moving={current.moving}
               onStyle={changeStyle}
               onMove={() => {
                 const latest = openRef.current;
-                if (latest) setOpen({ ...latest, moving: !latest.moving, box: latest.box ?? boxFor(latest, liveText) ?? latest.block.bbox });
+                // The box becomes the user's only when it is dragged (`onBox`).
+                if (latest) setOpen({ ...latest, moving: !latest.moving });
               }}
               onDuplicate={duplicateOpen}
               onDelete={deleteOpen}
@@ -664,7 +761,7 @@ export function useTextEditing({
                     }
                   : undefined
               }
-            />
+            />, inspector)}
           </>
         );
       }
@@ -675,6 +772,7 @@ export function useTextEditing({
           frame={frameOf(page)}
           model={model}
           error={models.errors.get(uid) ?? null}
+          onRetry={() => void requestModel(uid)}
           editedBlocks={new Set(pageOps.filter(isTextOp).map((op) => op.target.block_id))}
           openBlockId={current?.block.id ?? null}
           pending={pending}
@@ -682,15 +780,20 @@ export function useTextEditing({
           openMask={openMask}
           onOpen={(block, point, clicks) => {
             if (!editing) {
-              // A click on the text starts the edit session (= «Edit PDF»), when allowed.
+              // Fix 5: a click on the text only opens its editor. The draft
+              // starts when something is really changed -- when allowed.
               if (session.capabilities && !session.capabilities.can_edit) {
                 setNote('This document cannot be edited by you now (see the reason next to «Edit PDF»).');
                 return;
               }
-              void session.start().then((ok) => {
-                if (ok) openBlock(page, block, point, clicks);
-              });
-              return;
+              if (session.lock) {
+                setNote('Someone else is editing this document now (see the message above).');
+                return;
+              }
+              if (session.recovery) {
+                setNote('Resume or discard your earlier draft first (see the message above).');
+                return;
+              }
             }
             openBlock(page, block, point, clicks);
           }}
@@ -703,8 +806,8 @@ export function useTextEditing({
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `installedVersion` says the overrides moved
     [
-      boxFor, cancelOpen, changeStyle, commitOpen, deleteOpen, digestOf, duplicateOpen, editing, fitOp, liveText,
-      models.errors, models.models, open, openBlock, opsByPage, overflowByOp, flatSizeOf, frameOf, setNote, setOpen,
+      boxFor, changeStyle, commitOpen, deleteOpen, digestOf, duplicateOpen, editing, fitCheck, fitOp, inspector, isAuto, liveText,
+      models.errors, models.models, requestModel, open, openBlock, opsByPage, overflowByOp, flatSizeOf, frameOf, setNote, setOpen,
       styleOf, uidOf, viewer.scale, installedVersion, session,
     ],
   );
@@ -713,7 +816,9 @@ export function useTextEditing({
     available,
     renderLayer,
     open,
+    applying,
     commitOpen,
+    whenApplied,
     convertGroup,
     uidOf,
     pageOf,

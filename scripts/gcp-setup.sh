@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Prepare a fresh Google Cloud e2-micro (Debian 12) to run this app.
+# Prepare a fresh Google Cloud VM (Debian 12) to run this app.
+#
+# RECOMMENDED: e2-standard-2 (2 vCPU, 8 GB) with docker-compose.prod.yml.
+# The e2-micro free tier (1 GB, shared core) works with docker-compose.gcp.yml
+# but PDF editing is slow on it: every edit is CPU work in a 256 MB container.
 #
 # Run this ON the VM, once, before the first `docker compose up`:
 #   curl -fsSL https://raw.githubusercontent.com/<you>/Signwithme1/main/scripts/gcp-setup.sh | bash

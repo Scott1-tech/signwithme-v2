@@ -6,7 +6,7 @@ flattening, field listing (`forms.py`).
 
 Public surface; everything PyMuPDF-specific stays in `adapter.py`.
 """
-from app.services.pdf_engine.apply import apply_ops, validate_ops
+from app.services.pdf_engine.apply import apply_ops, unchanged_text_ids, validate_ops
 from app.services.pdf_engine.errors import EngineError
 from app.services.pdf_engine.forms import field_dicts, has_visible_widgets
 from app.services.pdf_engine.forms import flatten as flatten_forms
@@ -37,6 +37,7 @@ __all__ = [
     "PageRef",
     "PagesPlan",
     "apply_ops",
+    "unchanged_text_ids",
     "engine_ref",
     "field_dicts",
     "flatten_forms",

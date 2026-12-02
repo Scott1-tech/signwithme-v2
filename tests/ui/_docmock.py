@@ -226,6 +226,7 @@ class DocMock:
         self.markup_puts: list[Any] = []
         self.previews: list[str] = []
         self.text_gets: list[str] = []
+        self.fit_posts: list[Any] = []
         self.warnings_for_put: Callable[[list[dict]], list[dict]] | None = None
         # F2 (B2): the pictures and links of a page (by uid), exports, the page-op traffic.
         self.images: dict[str, list[dict]] = {}
@@ -339,6 +340,12 @@ class DocMock:
             if self.model_hook:
                 model = self.model_hook(model, number)
             return self._json(route, 200, model)
+
+        match = re.fullmatch(r"/versions/(\d+)/pages/(pg_[0-9a-f]{12})/text-fit", sub)
+        if match and method == "POST":
+            # The live fit check (read-only): the mock lays nothing out, it fits.
+            self.fit_posts.append(body_json() or {})
+            return self._json(route, 200, {"fits": True, "font": "editor", "warnings": []})
 
         match = re.fullmatch(r"/versions/(\d+)/pages/(pg_[0-9a-f]{12})/images", sub)
         if match and method == "GET":

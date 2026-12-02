@@ -142,7 +142,7 @@ def test_radio_group_is_one_field_with_name_v_and_as(six_pdf):
 def _pdfjs_fields(pdf: bytes, tmp_path: Path):
     node = shutil.which("node")
     script = Path(__file__).parent / "_pdfjs_fields.mjs"
-    pdfjs = Path(r"C:\PTG\signwithme\frontend\node_modules\pdfjs-dist\legacy\build\pdf.mjs")
+    pdfjs = Path(__file__).resolve().parents[2] / "frontend/node_modules/pdfjs-dist/legacy/build/pdf.mjs"
     if node is None or not pdfjs.exists():
         pytest.skip("node / pdfjs-dist not available")
     path = tmp_path / "form.pdf"

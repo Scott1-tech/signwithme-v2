@@ -49,6 +49,8 @@ def _force_signable(api, contract_id: str) -> None:
 def test_signing_is_refused_while_critical_issues_remain(
     api, contractor_token, uploaded_contract, signature_data_url
 ):
+    from tests.test_api_review import _block_on_missing
+    _block_on_missing(api, contractor_token, uploaded_contract)
     response = api.post(
         f"/api/contracts/{uploaded_contract}/signatures",
         headers=auth(contractor_token),

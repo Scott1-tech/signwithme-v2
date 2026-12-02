@@ -75,6 +75,7 @@ from app.services.review_override import (
     NEW_ISSUES_REASON,
     critical_fmcsa_rules,
     critical_inconsistencies,
+    critical_issue_keys,
     inconsistency_key,
     override_new_issues,
     override_permits_signing,
@@ -114,7 +115,10 @@ def _assert_signable(contract: Contract) -> dict:
         raise ConflictError("Contract has not been compared against its template")
     # Approval by a reviewer is no longer required (owner decision). The
     # critical-issue checks below still apply.
-    if not comparison.get("can_sign", False) and contract.review_override:
+    needs_exception = not comparison.get("can_sign", False) or bool(critical_issue_keys(comparison))
+    if needs_exception and contract.review_override:
+        if contract.review_status != "approved":
+            raise ConflictError("Exceptions must be approved by a reviewer before signing.")
         # Subset gate: the override stands only while every current critical
         # issue was accepted by the reviewer.
         new_issues = override_new_issues(contract)
@@ -124,7 +128,7 @@ def _assert_signable(contract: Contract) -> dict:
                 "the contract must be reviewed again.",
                 details={"reason": NEW_ISSUES_REASON, "new_issues": new_issues},
             )
-    if not comparison.get("can_sign", False) and not override_permits_signing(contract):
+    if needs_exception and not override_permits_signing(contract):
         raise ConflictError(
             "Contract has unresolved critical issues and cannot be signed: "
             f"{len(comparison.get('missing_required', []))} missing required field(s), "

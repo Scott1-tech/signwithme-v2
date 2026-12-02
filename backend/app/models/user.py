@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, String, false
+from sqlalchemy import Boolean, Integer, String, false, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, created_at_col, uuid_pk
@@ -24,5 +24,11 @@ class User(Base):
     # `contractor_email`) requires this flag.
     email_verified: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False, server_default=false()
+    )
+    # Bumped to revoke every token issued so far: on a password change, on
+    # deactivation, and on "sign out everywhere". A JWT carries the value it
+    # was issued with (`tv`) and stops working once they differ.
+    token_version: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False, server_default=text("0")
     )
     created_at: Mapped[datetime] = created_at_col()

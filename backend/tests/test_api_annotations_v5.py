@@ -1129,8 +1129,9 @@ def test_asset_endpoints_refuse_another_contractor(api, contractor_token, upload
 
 
 def test_asset_upload_follows_the_signing_gate(api, contractor_token, uploaded_contract):
-    """Not approved yet -> 409, nothing written (the gate runs before the body
-    is even read)."""
+    """An unresolved exception blocks an asset upload before the file is stored."""
+    from tests.test_api_review import _block_on_missing
+    _block_on_missing(api, contractor_token, uploaded_contract)
     response = _upload(api, contractor_token, uploaded_contract, _png())
     assert response.status_code == 409, response.text
     assert not [k for k in api.objects if "/asset-" in k]

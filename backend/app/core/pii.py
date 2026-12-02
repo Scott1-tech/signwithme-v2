@@ -33,6 +33,18 @@ SENSITIVE_TOKENS = (
     "routing",
     "account_number",
     "passport",
+    # Driver files: a driver's licence number identifies a person as surely
+    # as an SSN does. Deliberately NOT bare "cdl": the template's `p1_cdl` /
+    # `p1_cdl_expiration` feed the review comparison, which redacts sensitive
+    # values. Mark those on purpose (and update the comparison) if wanted.
+    "cdl_number",
+    "driver_license",
+    "drivers_license",
+    "driver_licence",
+    "license_number",
+    "licence_number",
+    "dl_number",
+    "home_address",
 )
 
 REDACTED = "[redacted]"

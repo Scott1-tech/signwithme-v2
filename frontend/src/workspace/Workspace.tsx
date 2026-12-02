@@ -30,13 +30,8 @@ import { useStoredChoice, useStoredFlag } from '../hooks/useStoredPreference';
 import { annotationsForRequest, isImage, type Annotation } from '../lib/annotations';
 import { computeSigningGate } from '../lib/gate';
 import {
-  clampFontSize,
-  clampToRange,
   fitLayoutToPages,
   removedSlotSet,
-  slotOffsetBounds,
-  withSlotOffset,
-  withSlotScale,
   signatureScaleFor,
   withSlotRemoved,
   withoutRemovedSlots,
@@ -70,15 +65,12 @@ import { readOverride, type Signature } from '../types/contract';
 import type { BBox } from '../types/field';
 import { EditorNote } from './EditorNote';
 import { EditorTopBar } from './EditorTopBar';
-import { EmbeddedEditor } from './EmbeddedEditor';
 import { PanelSection, usePanelSections } from './PanelSections';
 import { useDocumentHistory } from './state/useDocumentHistory';
 import { useSelection } from './state/useSelection';
 import { PdfTextLayer } from './text/PdfTextLayer';
 import { useTextSelection, type TextLayerEntry } from './text/useTextSelection';
 import { FloatingToolbar } from './toolbar/FloatingToolbar';
-import { buildEditorOverlays } from './editorOverlays';
-import { useSignHistory } from './useSignHistory';
 import { INITIALS_LOCK_NOTE } from './tools/initials';
 import { toolsFor } from './tools/registry';
 import { assetsApi, type AssetOut, type LinkTarget, type Rect as DocRect, type TypedSignatureFont } from '../api/document';
@@ -111,6 +103,7 @@ import {
 import { useEditSession, type CommitNotice } from './session/useEditSession';
 import { useMarkupSync, type MarkupSync } from './session/useMarkupSync';
 import { useTextEditing } from './text/useTextEditing';
+import { FindReplace } from './text/FindReplace';
 // F3: «Share for others to fill» + the submissions it brings.
 import { ShareButton, ShareDialog } from './share/ShareDialog';
 import { useShare } from './share/useShare';
@@ -132,6 +125,7 @@ import '../styles/placement-panel.css';
 // Simplified page: no dashed frames around empty signature/date boxes, so the
 // PDF's own content is what you see (the boxes still work when you hover).
 import '../styles/simplify.css';
+import '../styles/contract-editor.css';
 
 /** A free placement re-saves a stored library signature when the tick is on
  *  (the editor always did); a slot never did. */
@@ -237,13 +231,6 @@ export function Workspace() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // The review panel shows the editor itself; a clicked issue moves it to its page.
-  const [editorFocus, setEditorFocus] = useState<{ page: number; nonce: number } | null>(null);
-
-  // The document's own load failure shares the workspace's one error line.
-  useEffect(() => {
-    if (loadError) setError(loadError);
-  }, [loadError]);
 
   // A single dropped request ("Failed to fetch": no answer reached the browser)
   // must not leave a permanent banner: the next requests usually go through.
@@ -255,23 +242,11 @@ export function Workspace() {
 
   // F2: while the draft carries page ops the viewer shows the WHOLE draft (`usePageStructure`).
   const [draftBytes, setDraftBytes] = useState<ArrayBuffer | null>(null);
-  // The pages are shown by the PDF editor in its frame (`EmbeddedEditor`), which
-  // opens the file itself: this page does not open it a second time. The
-  // page sizes it needs come from the server's page list instead.
-  const editorShowsPages = Boolean(contractId) && editorDocument.status !== 'unavailable';
-  const viewer = usePdfViewer(editorShowsPages ? null : draftBytes ?? source);
-  const documentPageSizes = useMemo(() => {
-    const map = new Map<number, { width: number; height: number }>();
-    editorDocument.pages.forEach((entry) => {
-      const turned = swapsAxes(normalizeQuarter(entry.rotation));
-      map.set(entry.position, turned
-        ? { width: entry.height_pt, height: entry.width_pt }
-        : { width: entry.width_pt, height: entry.height_pt });
-    });
-    return map;
-  }, [editorDocument.pages]);
-  const shownPageSizes = editorShowsPages ? documentPageSizes : viewer.pageSizes;
-  const shownPageCount = editorShowsPages ? editorDocument.pages.length : viewer.pageCount;
+  // The React workspace is the ONLY editor (one pdf.js 4.x copy, every tool
+  // wired); the old iframe editor and its VITE_LEGACY_EDITOR switch are gone.
+  const viewer = usePdfViewer(draftBytes ?? source);
+  const shownPageSizes = viewer.pageSizes;
+  const shownPageCount = viewer.pageCount;
   const { scrollToPage } = viewer;
   /** ROTFIX: a box drawn on page `page` as displayed -> the engine's (unrotated) box. */
   const toEngineRect = <T extends { x: number; y: number; w: number; h: number }>(page: number, rect: T): T => {
@@ -286,7 +261,6 @@ export function Workspace() {
    * slot offsets for a page that has not changed yet.
    */
   const slotPageSizes = useMemo(() => {
-    if (editorShowsPages) return documentPageSizes;
     if (!draftBytes || editorDocument.pages.length === 0) return viewer.pageSizes;
     const map = new Map<number, { width: number; height: number }>();
     editorDocument.pages.forEach((entry) => {
@@ -296,12 +270,14 @@ export function Workspace() {
         : { width: entry.width_pt, height: entry.height_pt });
     });
     return map;
-  }, [draftBytes, editorDocument.pages, viewer.pageSizes, editorShowsPages, documentPageSizes]);
+  }, [draftBytes, editorDocument.pages, viewer.pageSizes]);
   const selection = useSelection();
   const sections = usePanelSections(panel);
   // The ONE undo history (W2): annotations and slot positions, never a server write.
   const history = useDocumentHistory(contractId);
   const stageRef = useRef<HTMLDivElement>(null);
+  const [textInspector, setTextInspector] = useState<HTMLDivElement | null>(null);
+  const [replaceOpen, setReplaceOpen] = useState(false);
   // Fix 2026-09-27: nothing above the pages may change height while a press
   // on a page is in progress (see `useGestureLayoutLock`).
   const bannersRef = useRef<HTMLDivElement>(null);
@@ -479,134 +455,6 @@ export function Workspace() {
     }
   });
 
-  // The editor's Undo / Redo also take back placed signatures and chosen dates.
-  const signHistory = useSignHistory({
-    signatures,
-    signaturesLoaded,
-    dateValues,
-    signatureImages,
-    place: contractSignatures.place,
-    remove: contractSignatures.remove,
-    setDateValue: dates.set,
-    onError: setError,
-  });
-  // What the editor draws over its pages: the signatures and dates as they will print.
-  const editorOverlays = useMemo(
-    () =>
-      buildEditorOverlays({
-        signatures,
-        signatureImages,
-        slotById,
-        dateSlots,
-        dateValues,
-        layout,
-        offsetsOf: drag.offsetsOf,
-        scaleOf: resize.scaleOf,
-      }),
-    [signatures, signatureImages, slotById, dateSlots, dateValues, layout, drag.offsetsOf, resize.scaleOf],
-  );
-
-  /**
-   * A signature or a date dragged in the editor (`editor/js/sign-overlays.js`).
-   * `dx`/`dy` in points, right / DOWN positive. A slot's mark moves by its
-   * slot offset (one undo step, kept in the layout, printed at finalize); a
-   * free signature gets a new box on the server.
-   */
-  const moveEditorOverlay = useStableCallback((key: string, dx: number, dy: number) => {
-    if (!Number.isFinite(dx) || !Number.isFinite(dy) || (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25)) return;
-    const moveSlot = (fieldId: string) => {
-      const slot = slotById.get(fieldId);
-      commitLayout((current) => {
-        const start = { dx: current.slot_offsets_x_pt[fieldId] ?? 0, dy: current.slot_offsets_pt[fieldId] ?? 0 };
-        const page = slot?.page ? pageSizeOf(slot.page) : null;
-        const bounds =
-          slot && slot.bbox && page
-            ? slotOffsetBounds({ kind: slot.kind, bbox: slot.bbox as BBox, rule_y: slot.rule_y }, current, page)
-            : { dx: null, dy: null };
-        // The slot offset's y is positive UP.
-        return withSlotOffset(current, fieldId, {
-          dx: clampToRange(start.dx + dx, bounds.dx),
-          dy: clampToRange(start.dy - dy, bounds.dy),
-        });
-      }, { label: 'Move slot' });
-    };
-    if (key.startsWith('date:')) {
-      moveSlot(key.slice(5));
-      return;
-    }
-    if (!key.startsWith('sig:')) return;
-    const signature = signatures.find((row) => row.id === key.slice(4));
-    if (!signature) return;
-    if (signature.field_id && slotById.get(signature.field_id)?.kind === 'signature') {
-      moveSlot(signature.field_id);
-      return;
-    }
-    const size = pageSizeOf(signature.page_number);
-    const box = signature.bbox;
-    const maxX = size ? size.width - box.width : Number.POSITIVE_INFINITY;
-    const maxY = size ? size.height - box.height : Number.POSITIVE_INFINITY;
-    void resizeFreeSignature(signature.id, {
-      ...box,
-      x: Math.max(0, Math.min(maxX, box.x + dx)),
-      y: Math.max(0, Math.min(maxY, box.y + dy)),
-    });
-  });
-
-  /** A signature or date taken off in the editor (its ✕): the signature row goes, the date is cleared. */
-  const deleteEditorOverlay = useStableCallback(async (key: string) => {
-    if (key.startsWith('date:')) {
-      dates.set(key.slice(5), '');
-      return;
-    }
-    if (!key.startsWith('sig:')) return;
-    const id = key.slice(4);
-    if (await removeSignature(id)) initials.forgetOne(id);
-  });
-
-  /**
-   * A signature or date resized in the editor by `ratio` (new width / old).
-   * A slot signature keeps its own size in the layout (`slot_scales`), a free
-   * one gets a new box; dates share one size, so every date follows.
-   */
-  const resizeEditorOverlay = useStableCallback((key: string, ratio: number) => {
-    if (!Number.isFinite(ratio) || ratio <= 0 || Math.abs(ratio - 1) < 0.01) return;
-    if (key.startsWith('date:')) {
-      commitLayout((current) => ({ ...current, date_font_size: clampFontSize(current.date_font_size * ratio) }), {
-        label: 'Date size',
-      });
-      return;
-    }
-    if (!key.startsWith('sig:')) return;
-    const signature = signatures.find((row) => row.id === key.slice(4));
-    if (!signature) return;
-    const fieldId = signature.field_id;
-    if (fieldId && slotById.get(fieldId)?.kind === 'signature') {
-      commitLayout((current) => withSlotScale(current, fieldId, resize.scaleOf(fieldId) * ratio), {
-        label: 'Resize signature',
-      });
-      return;
-    }
-    const box = signature.bbox;
-    const size = pageSizeOf(signature.page_number);
-    const width = Math.max(12, Math.min(size ? size.width - box.x : Infinity, box.width * ratio));
-    const height = (box.height * width) / box.width;
-    void resizeFreeSignature(signature.id, { ...box, width, height });
-  });
-
-  /** The editor's Sign tool: a click on the page opens the signature dialog for that spot. */
-  const signFromEditor = useStableCallback((page: number, x: number, y: number) => {
-    if (blocked) {
-      setError(blockedReason ?? 'Signing is not available for this contract yet');
-      return;
-    }
-    const width = 150;
-    const height = 50;
-    const size = pageSizeOf(page);
-    const left = Math.max(0, Math.min((size?.width ?? x + width) - width, x - width / 2));
-    const top = Math.max(0, Math.min((size?.height ?? y + height) - height, y - height / 2));
-    onSignatureClick(page, { x: left, y: top, width, height });
-  });
-
   /** "Remove and place again" on a free signature (the editor's wording). */
   const removeFreeSignature = useStableCallback(async (signatureId: string) => {
     if (!contractId) return;
@@ -720,9 +568,7 @@ export function Workspace() {
 
   const goToIssue = useStableCallback((issue: PageIssue) => {
     if (issue.page) {
-      // Outside the sign panel the editor shows the document: move it to that page.
-      if (panel === 'sign') scrollToPage(issue.page);
-      else setEditorFocus({ page: issue.page, nonce: Date.now() });
+      scrollToPage(issue.page);
     }
     selection.selectIssue(issue.key, issue.fieldId);
   });
@@ -869,6 +715,14 @@ export function Workspace() {
     onEnded: onSessionEnded,
   });
   const editing = session.mode === 'edit';
+  // Opening the Edit page changes NOTHING on the server (2026-12-01, fix 5):
+  // no draft is started here any more -- it used to say «Draft saved» with no
+  // change and lock the contract for everyone else. The draft starts with the
+  // first real change: a text edit (`useTextEditing.applyChange`), an added or
+  // moved object (the markup effect below), a page / link / form operation
+  // (`useDocumentOps`, `useForms`) -- all through `session.ensureEditing`.
+  const sessionLatest = useRef(session);
+  sessionLatest.current = session;
   const share = useShare({ contractId, editor: editorDocument });
 
   /* -- F2: ops that are not text edits, the gallery, the link dialog ---------- */
@@ -898,7 +752,7 @@ export function Workspace() {
       return true;
     },
     contractId,
-    initialTool: panel === 'sign' ? 'signature' : 'select',
+    initialTool: panel === 'edit' ? 'edit-text' : panel === 'sign' ? 'signature' : 'select',
     scale: viewer.scale,
     pageSizeOf,
     selection,
@@ -971,7 +825,37 @@ export function Workspace() {
   });
   markupRef.current = markup;
 
+  // Fix 5: on the Edit page an added, moved, restyled or deleted object is a
+  // real change too: it starts the draft and travels with it, so «Apply
+  // changes» saves it together with the text edits. (On Review / Sign the
+  // markup is saved directly, as before.)
+  const markupSeenRef = useRef(store.items);
+  useEffect(() => {
+    if (store.items === markupSeenRef.current) return;
+    markupSeenRef.current = store.items;
+    if (
+      panel !== 'edit' ||
+      !session.available ||
+      session.mode !== 'view' ||
+      (session.status !== 'idle' && session.status !== 'starting') ||
+      session.recovery ||
+      session.lock ||
+      !session.capabilities?.can_edit
+    ) {
+      return;
+    }
+    if (!markup.serverBacked || markup.prompt || !markup.changedSinceServer()) return;
+    // Not PUT on its own: it goes with the draft that is being started.
+    markup.holdForSession();
+    void session.ensureEditing().then((started) => {
+      if (started) sessionLatest.current.markupTouched();
+      else void markupRef.current?.flush();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a change of the objects only
+  }, [store.items]);
+
   const textEditing = useTextEditing({
+    inspector: textInspector,
     // F2: «Link» on the text toolbar -- the link dialog over the block's box.
     onLink: (page, pageUid, box) => setLinkEdit({ page, pageUid, rect: toRect(box), link: null }),
     contractId,
@@ -1166,7 +1050,23 @@ export function Workspace() {
     ? contract.contractor_name?.trim() || `Contract ${contract.id.slice(0, 8)}`
     : 'Loading…';
   // F1b: the top bar's session group (absent without a document editor).
-  const sessionNode = sessionControls(session);
+  // «Apply changes»: the open text editor is committed first. Its edit may be
+  // the very first change -- the one that starts the draft -- so the save
+  // waits until that edit is in the draft (fix 5).
+  const applyChanges = useStableCallback(() => {
+    if (!textEditing.commitOpen()) return;
+    void textEditing.whenApplied().then(async (kept) => {
+      if (!kept) return;
+      for (let tries = 0; tries < 20 && sessionLatest.current.mode !== 'edit'; tries += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 25));
+      }
+      if (sessionLatest.current.mode === 'edit') void sessionLatest.current.save();
+    });
+  });
+  const sessionNode = sessionControls(session, applyChanges, {
+    editPage: panel === 'edit',
+    pending: Boolean(textEditing.open) || textEditing.applying,
+  });
   const sessionSlot = sessionNode
     ? { controls: sessionNode, finalizeBlockedReason: editing ? FINALIZE_WHILE_EDITING : null }
     : undefined;
@@ -1878,15 +1778,16 @@ export function Workspace() {
             contract). Fixed height, so it never moves a page under a press. */}
         <EditorTopBar
           title={contractTitle}
+          subtitle={currentVersionNo ? `Version ${currentVersionNo}` : undefined}
           finalize={{
             busy,
-            blocked: blocked || finalAvailable,
+            blocked: blocked || finalAvailable || Boolean(loadError),
             blockedReason: finalAvailable ? 'This contract is already finalised' : blockedReason,
             signatureCount: signatures.length,
             slotsComplete,
             onFinalize: finalize,
           }}
-          download={{ finalAvailable, busy: downloading || exportBusy, onDownload, exportDialog: v2 && !finalAvailable }}
+          download={{ finalAvailable, unavailable: Boolean(loadError) && !finalAvailable, busy: downloading || exportBusy, onDownload, exportDialog: v2 && !finalAvailable }}
           session={sessionSlot}
           share={<ShareButton share={share} />}
         />
@@ -1919,8 +1820,16 @@ export function Workspace() {
             session={session}
             markup={markup}
             committed={committed}
+            nextStep={panel === 'edit' && !editing && result ? {
+              label: blocked ? 'Review issues' : 'Continue to signing',
+              open: () => setPanel(blocked ? 'review' : 'sign'),
+            } : undefined}
             onDismissCommitted={() => setCommitted(null)}
           />
+          {loadError && <div className="alert alert--error" role="alert">
+            Could not load the current PDF. {loadError}{' '}
+            <button type="button" className="sj-btn" onClick={() => void contractDocument.reload()}>Retry</button>
+          </div>}
           {comparisonError && <p className="alert alert--error">{comparisonError}</p>}
           {sameAsTemplate && (
             <p className="alert alert--warn" role="status" data-testid="template-match-warning">
@@ -1930,28 +1839,8 @@ export function Workspace() {
           )}
         </div>
 
-        {contractId ? (
-          <EmbeddedEditor
-            contractId={contractId}
-            focus={editorFocus}
-            overlays={editorOverlays}
-            signHistory={signHistory}
-            onSignAt={signFromEditor}
-            onOverlayMove={moveEditorOverlay}
-            onOverlayDelete={(key) => void deleteEditorOverlay(key)}
-            onOverlayResize={resizeEditorOverlay}
-            onSaved={() => {
-              // The new version, its analysis and any removed signatures are
-              // read again in place: no page reload, and the file the editor
-              // just downloaded is reused (`lib/documentCache`).
-              void refresh();
-              void contractDocument.reload();
-              signaturesApi.list(contractId).then(setSignatures).catch(() => undefined);
-            }}
-          />
-        ) : (
-        <>
         <FloatingToolbar
+          simpleEditing={v2 && panel === 'edit'}
           stageRef={stageRef}
           tools={visibleTools}
           menuExtras={menuExtras}
@@ -1996,6 +1885,19 @@ export function Workspace() {
             onDuplicate: tools.duplicateSelected,
           }}
         />
+        {v2 && panel === 'edit' && session.capabilities?.can_edit && (editing || (!session.lock && !session.recovery)) && <div className="edit-find-row">
+          <button type="button" className="sj-btn" disabled={session.status === 'committing'}
+            onClick={() => { if (textEditing.commitOpen()) setReplaceOpen(true); }}>Find and replace</button>
+          {replaceOpen && contractId && editorDocument.doc && <FindReplace
+            key={`${contractId}/${currentVersionNo}/${pages.shownUids.join(',')}`}
+            contract={contractId} version={editorDocument.doc.current_version.version_no} pages={editorDocument.pages}
+            order={pages.shownUids} cache={textEditing.models.models} session={session}
+            onClose={() => setReplaceOpen(false)} onApplied={count => {
+              setReplaceOpen(false);
+              setNote(`Updated ${count} ${count === 1 ? 'occurrence' : 'occurrences'} in the draft. Undo reverses this batch.`);
+            }} />}
+        </div>}
+        <div ref={setTextInspector} className="edit-inspector" />
         <PdfViewer
           viewer={viewer}
           renderPageOverlay={renderPageOverlay}
@@ -2006,8 +1908,6 @@ export function Workspace() {
           floating={<EditorNote note={note} onDismiss={dismissNote} />}
           pageTools={pageTools}
         />
-        </>
-        )}
         {forms.panel /* F2b: form field properties / tab order / detect */}
         {/* The Image tool's file dialog (W4): opened by a click on the page. */}
         <input

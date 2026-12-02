@@ -41,14 +41,24 @@ def _get(key: tuple) -> bytes | None:
         return data
 
 
+def _cache_budget_bytes() -> int:
+    try:
+        from app.config import settings
+        configured = max(32, int(getattr(settings, "draft_cache_max_mb", 150)) // 2)
+        return min(CACHE_MAX_BYTES, configured * 1024 * 1024)
+    except Exception:  # noqa: BLE001
+        return CACHE_MAX_BYTES
+
+
 def _put(key: tuple, data: bytes) -> None:
     global _CACHE_BYTES
+    budget = _cache_budget_bytes()
     with _LOCK:
         if key in _CACHE:
             return
         _CACHE[key] = data
         _CACHE_BYTES += len(data)
-        while _CACHE and (len(_CACHE) > CACHE_MAX_ENTRIES or _CACHE_BYTES > CACHE_MAX_BYTES):
+        while _CACHE and (len(_CACHE) > CACHE_MAX_ENTRIES or _CACHE_BYTES > budget):
             _old, dropped = _CACHE.popitem(last=False)
             _CACHE_BYTES -= len(dropped)
 
@@ -80,14 +90,20 @@ def render_page_preview(
     ops: list[TextOp],
     ops_digest: str,
     hide_block: str | None = None,
+    *, per_line: bool = False,
 ) -> bytes:
-    key = (base_sha256, page_uid, ops_digest, hide_block or "")
+    key = (base_sha256, page_uid, ops_digest, hide_block or "", per_line)
     cached = _get(key)
     if cached is not None:
         return cached
+    from app.services.pdf_engine.inspect import page_text_model
+    from app.services.pdf_engine.lines import line_edit_view
+
     index = page_index(page_refs, page_uid, None)
+    page = page_text_model(lambda: pdf_bytes, index, base_sha256)
+    if per_line:
+        page = line_edit_view(page)
     with adapter.Doc(pdf_bytes) as doc:
-        page = doc.page_text(index)
         if hide_block is not None:
             block = page.block(hide_block)
             if block is None:

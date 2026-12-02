@@ -964,7 +964,7 @@ export function usePdfViewer(source: ArrayBuffer | null): PdfViewerState {
       }
       wantedOverrideRef.current.set(pageNumber, id);
       return pdfjs
-        .getDocument({ data: bytes.slice(0) })
+        .getDocument({ data: bytes.slice(0), isEvalSupported: false })
         .promise.then((doc) => {
           if (documentRef.current !== baseDoc || wantedOverrideRef.current.get(pageNumber) !== id) {
             void doc.destroy();
@@ -1313,7 +1313,7 @@ export function usePdfViewer(source: ArrayBuffer | null): PdfViewerState {
     setError(null);
 
     // pdf.js transfers the buffer, so hand it a copy the caller can reuse.
-    const task = pdfjs.getDocument({ data: source.slice(0) });
+    const task = pdfjs.getDocument({ data: source.slice(0), isEvalSupported: false });
     task.promise
       .then(async (doc) => {
         if (cancelled) {

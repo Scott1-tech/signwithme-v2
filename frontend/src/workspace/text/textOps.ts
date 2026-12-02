@@ -41,7 +41,7 @@ export interface BoxPt {
 export const SIZE_PRESETS = [8, 9, 10, 11, 12, 14, 18, 24, 30, 36, 48, 60, 72];
 
 export const clampTextSize = (size: number) =>
-  Math.min(TEXT_SIZE_MAX_PT, Math.max(TEXT_SIZE_MIN_PT, Math.round(size * 2) / 2));
+  Math.min(TEXT_SIZE_MAX_PT, Math.max(TEXT_SIZE_MIN_PT, Math.round(size * 1000) / 1000));
 
 const tidy = (value: number) => Math.round(value * 1000) / 1000;
 
@@ -53,6 +53,31 @@ export const toRect = (box: BoxPt): Rect => ({
 });
 
 export const fromRect = (rect: Rect): BoxPt => ({ x: rect.x_pt, y: rect.y_pt, w: rect.w_pt, h: rect.h_pt });
+
+/** How far from the page's right edge an edited line may run before it wraps. */
+export const AUTO_BOX_MARGIN_PT = 20;
+
+/**
+ * The box of an edit whose box the user did not set (Sejda's way): the
+ * block's own place, widened to the page's right margin. Text added to a line
+ * then simply extends it to the right and wraps only at the margin, instead
+ * of having no room in the block's own box and being refused. The top-left
+ * corner is the block's, so the server reads it as a reflow, never a move.
+ */
+export function autoBoxFor(block: Pick<EditableBlock, 'bbox'>, pageWidth: number): BoxPt {
+  const { x, y, w, h } = block.bbox;
+  return { x, y, w: Math.max(w, pageWidth - AUTO_BOX_MARGIN_PT - x), h };
+}
+
+/** Whether `box` is what `autoBoxFor` gives for the block (a draft reopened: not a box set by hand). */
+export function isAutoBox(block: Pick<EditableBlock, 'bbox'>, box: BoxPt, pageWidth: number): boolean {
+  const auto = autoBoxFor(block, pageWidth);
+  return (Object.keys(auto) as (keyof BoxPt)[]).every((key) => Math.abs(box[key] - auto[key]) <= 0.01);
+}
+
+/** The fits whose box the editor chooses itself when the user set none. */
+export const usesAutoBox = (fit: FitMode, align: Align | null | undefined): boolean =>
+  (fit === 'shrink' || fit === 'overflow') && (align ?? 'left') === 'left';
 
 const withOverride = (style: TextStyle, override: StyleOverride | null): TextStyle =>
   override
@@ -67,7 +92,7 @@ const withOverride = (style: TextStyle, override: StyleOverride | null): TextSty
 
 const runStyle = (style: TextStyle): Omit<TextRunStyle, 'text'> => ({
   font: style.family,
-  size_pt: clampTextSize(style.size),
+  size_pt: Math.min(TEXT_SIZE_MAX_PT, Math.max(TEXT_SIZE_MIN_PT, style.size)),
   color: style.color,
   ...(style.bold ? { bold: true } : {}),
   ...(style.italic ? { italic: true } : {}),
@@ -145,17 +170,23 @@ export interface EditResult {
 export function opFor(id: string, block: EditableBlock, edit: EditResult): ContentOp | null {
   // Ignorable zero-width characters are never sent (the server leaves them out too).
   const text = stripIgnorable(edit.text.normalize('NFC'));
+  const overrideSaysSomething =
+    edit.override !== null &&
+    (Object.keys(edit.override) as (keyof StyleOverride)[]).some((key) => {
+      const value = edit.override?.[key];
+      return value !== undefined && block.styles.some((style) => value !== style[key]);
+    });
+  const layoutSaysSomething = Boolean(edit.align) || Boolean(edit.lineHeight);
+  const original = stripIgnorable(block.text.normalize('NFC'));
+  const box = edit.box;
+  const changedBox = box && (Object.keys(block.bbox) as (keyof BoxPt)[]).some(
+    (key) => Math.abs(box[key] - block.bbox[key]) > 0.001,
+  );
+  if (text === original && !overrideSaysSomething && !changedBox && !layoutSaysSomething) return null;
   if (text.trim() === '') {
     const op: TextDeleteOp = { id, kind: 'text.delete', page_uid: block.pageUid, target: targetOf(block) };
     return op;
   }
-  const overrideSaysSomething =
-    edit.override !== null &&
-    Object.entries(edit.override).some(
-      ([key, value]) => value !== undefined && value !== (block.style as unknown as Record<string, unknown>)[key === 'family' ? 'family' : key],
-    );
-  const layoutSaysSomething = Boolean(edit.align) || Boolean(edit.lineHeight);
-  if (text === block.text && !overrideSaysSomething && !edit.box && edit.fit === 'wrap' && !layoutSaysSomething) return null;
   const op: TextReplaceOp = {
     id,
     kind: 'text.replace',
@@ -197,23 +228,30 @@ export const opOfBlock = (list: readonly DocumentOp[], key: BlockKey): ContentOp
 
 /** What an op makes of its block, for the editor (text, style, box, fit). */
 export function editOf(block: EditableBlock, op: ContentOp | undefined): EditResult {
-  if (!op) return { text: block.text, override: null, box: null, fit: 'wrap' };
-  if (op.kind === 'text.delete') return { text: '', override: null, box: null, fit: 'wrap' };
+  // 'shrink' with the editor's own box (`autoBoxFor`): a longer line grows to
+  // the right and is never refused for lack of room in its old box.
+  if (!op) return { text: block.text, override: null, box: null, fit: 'shrink' };
+  if (op.kind === 'text.delete') return { text: '', override: null, box: null, fit: 'shrink' };
+  const text = op.runs.map((run) => run.text).join('');
   const first = op.runs[0];
-  const override: StyleOverride = {
-    family: first.font,
-    size: first.size_pt,
-    color: first.color,
-    bold: Boolean(first.bold),
-    italic: Boolean(first.italic),
-  };
+  const inherited = block.styles.length > 1 ? buildRuns(block, text, null) : [{ ...runStyle(block.style), text }];
+  const override: StyleOverride = {};
+  // An explicit toolbar choice applies to the whole line. Keep the original
+  // per-character formatting for every other property when a draft reopens.
+  const changed = <T,>(read: (run: TextRunStyle) => T) =>
+    op.runs.every((run) => read(run) === read(first)) && inherited.some((run) => read(run) !== read(first));
+  if (changed((run) => run.font)) override.family = first.font;
+  if (changed((run) => run.size_pt)) override.size = first.size_pt;
+  if (changed((run) => run.color)) override.color = first.color;
+  if (changed((run) => Boolean(run.bold))) override.bold = Boolean(first.bold);
+  if (changed((run) => Boolean(run.italic))) override.italic = Boolean(first.italic);
   return {
-    text: op.runs.map((run) => run.text).join(''),
-    override,
+    text,
+    override: Object.keys(override).length ? override : null,
     box: op.box ? fromRect(op.box) : null,
     fit: op.fit ?? 'wrap',
     align: op.align ?? null,
-    lineHeight: null,
+    lineHeight: op.line_height ?? null,
   };
 }
 

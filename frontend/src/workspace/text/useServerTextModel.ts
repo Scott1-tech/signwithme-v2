@@ -320,12 +320,18 @@ export function useServerTextModel(
       }
       const running = jobs.current.get(cacheKey);
       if (running) return running;
+      setErrors((current) => {
+        if (!current.has(pageUid)) return current;
+        const next = new Map(current);
+        next.delete(pageUid);
+        return next;
+      });
       const job = documentApi
         .pageText(contractId, versionNo, pageUid)
         .then((wire) => {
           if (keyRef.current !== versionKey) return null;
+          if (fileHash && wire.file_hash !== fileHash) throw new Error('The page version changed. Reload the current PDF.');
           const model = adaptModel(wire);
-          if (fileHash && wire.file_hash !== fileHash) return null;
           cache.current.set(cacheKey, model);
           while (cache.current.size > MAX_MODELS) {
             const oldest = cache.current.keys().next().value as string | undefined;

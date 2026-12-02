@@ -11,6 +11,7 @@ export function FinalContract() {
     null,
   );
   const [error, setError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     if (!contractId) return;
@@ -21,7 +22,6 @@ export function FinalContract() {
     contractsApi.verifyFinal(contractId).then(setVerification).catch(() => undefined);
   }, [contractId]);
 
-  const [downloading, setDownloading] = useState(false);
   const download = async () => {
     if (!contractId) return;
     // The download endpoint is authenticated, so the bytes are fetched with the

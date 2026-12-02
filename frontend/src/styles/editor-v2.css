@@ -42,6 +42,14 @@
 .workspace .sj-banner__actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .alert--info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; }
 
+.workspace .sj-warnings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 13px;
+}
+.workspace .sj-warnings__item { display: inline-flex; align-items: center; }
+
 /* -- dialogs ------------------------------------------------------------------ */
 .sj-modal-backdrop {
   position: fixed;
@@ -82,6 +90,20 @@
   cursor: text;
   pointer-events: auto;
 }
+.tb-page-message {
+  position: absolute;
+  inset: 0.5rem 0.5rem auto;
+  width: fit-content;
+  max-width: calc(100% - 1rem);
+  margin: 0;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.4rem;
+  background: #fff;
+  color: #263449;
+  font-size: 0.875rem;
+}
+.tb-page-message button { pointer-events: auto; }
 .tb-block:hover { border-color: #0099ff; background: rgba(0, 153, 255, 0.06); }
 .tb-block--edited { border-style: dashed; border-color: rgba(0, 153, 255, 0.55); }
 .tb-block--locked { cursor: not-allowed; }

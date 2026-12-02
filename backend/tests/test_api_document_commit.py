@@ -104,6 +104,49 @@ def test_commit_creates_version_2_and_starts_the_reparse(api, contractor_token, 
     assert detail["document"]["current_version_no"] == 2
 
 
+def test_words_added_to_a_line_are_saved_as_a_new_version(api, contractor_token, uploaded_contract):
+    """2026-12-01 (fix 1): the editor sends the line's own place widened to the
+    page margin with fit "shrink". Adding words to a line is then saved as
+    version 2 instead of being refused (422 `text_overflow`)."""
+    token = contractor_token
+    uid = first_page_uid(api, token, uploaded_contract)
+    pages = api.get(doc_url(uploaded_contract, "/versions/1/pages"), headers=auth(token)).json()
+    model = text_model(api, token, uploaded_contract, uid)
+    op = replace_op(model, TITLE, TITLE + " (edited)", page_uid=uid, fit="shrink")
+    bbox = op["target"]["bbox"]
+    op["box"] = {
+        "x_pt": bbox["x_pt"],
+        "y_pt": bbox["y_pt"],
+        "w_pt": max(bbox["w_pt"], pages[0]["width_pt"] - 20 - bbox["x_pt"]),
+        "h_pt": bbox["h_pt"],
+    }
+    # The live check the editor runs while typing: it fits, on the server's own layout.
+    fit = api.post(doc_url(uploaded_contract, f"/versions/1/pages/{uid}/text-fit"), headers=auth(token), json={"ops": [op]})
+    assert fit.status_code == 200, fit.text
+    assert fit.json()["fits"] is True and "text_overflow" not in fit.json()["warnings"]
+    # Nothing is on the server until the change is made: no draft before this point.
+    assert get_document(api, token, uploaded_contract)["draft"] is None
+
+    session = session_id()
+    assert start_draft(api, token, uploaded_contract, session).status_code in (200, 201)
+    saved = put_draft(api, token, uploaded_contract, session, 0, [op])
+    assert saved.status_code == 200, saved.text
+    assert not any(w.get("code") == "text_overflow" for w in saved.json().get("warnings") or [])
+    response = commit(api, token, uploaded_contract, saved.json()["revision"])
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["version"]["version_no"] == 2 and body["content_changed"] is True
+    assert not any(w["code"] == "text_overflow" for w in body["warnings"])
+
+    new_pdf = api.get(doc_url(uploaded_contract, "/versions/2/file"), headers=auth(token)).content
+    for text in all_extractors(new_pdf):
+        assert compact(TITLE + " (edited)") in compact(text)
+    # The upload is untouched: version 1 is still the original file.
+    old_pdf = api.get(doc_url(uploaded_contract, "/versions/1/file"), headers=auth(token)).content
+    assert compact("(edited)") not in compact(all_extractors(old_pdf)[0])
+    assert get_document(api, token, uploaded_contract)["current_version"]["version_no"] == 2
+
+
 def test_audit_carries_no_document_text(api, contractor_token, uploaded_contract):
     revision = _drafted(api, contractor_token, uploaded_contract)
     assert commit(api, contractor_token, uploaded_contract, revision).status_code == 201
@@ -258,6 +301,16 @@ def test_new_signature_rows_carry_the_page_uid(api, contractor_token, uploaded_c
         assert db.query(Signature).one().page_uid == uid
     finally:
         db.close()
+
+
+def test_unchanged_text_in_an_older_draft_preserves_the_approved_version(api, contractor_token, uploaded_contract):
+    _force_signable(api, uploaded_contract)
+    revision = _drafted(api, contractor_token, uploaded_contract, new_text=TITLE, fit="shrink")
+    response = commit(api, contractor_token, uploaded_contract, revision)
+    assert response.is_success, response.text
+    assert response.json()["content_changed"] is False
+    assert response.json()["review_reset"] is False
+    assert get_document(api, contractor_token, uploaded_contract)["current_version"]["version_no"] == 1
 
 
 def test_markup_only_commit_creates_no_version(api, contractor_token, uploaded_contract):

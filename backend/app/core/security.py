@@ -7,7 +7,8 @@ from uuid import UUID
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import bcrypt
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -54,6 +55,7 @@ def create_access_token(user: User) -> str:
         "sub": str(user.id),
         "email": user.email,
         "role": user.role,
+        "tv": int(user.token_version or 0),
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=settings.access_token_ttl_minutes)).timestamp()),
     }
@@ -62,8 +64,13 @@ def create_access_token(user: User) -> str:
 
 def decode_token(token: str) -> dict:
     try:
-        return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-    except JWTError as exc:
+        return jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["sub", "exp", "iat"]},
+        )
+    except PyJWTError as exc:
         raise AuthError("Invalid or expired token") from exc
 
 
@@ -74,10 +81,28 @@ def get_current_user(
     if credentials is None:
         raise AuthError("Missing bearer token")
     payload = decode_token(credentials.credentials)
-    user = db.get(User, UUID(payload["sub"]))
+    try:
+        user_id = UUID(str(payload["sub"]))
+    except ValueError as exc:
+        raise AuthError("Invalid or expired token") from exc
+    user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise AuthError("User not found or inactive")
+    # A token from before the last password change / sign-out-everywhere.
+    # Tokens issued before this check existed carry no `tv` and count as 0.
+    raw_tv = payload.get("tv", 0)
+    try:
+        token_tv = int(0 if raw_tv is None else raw_tv)
+    except (TypeError, ValueError) as exc:
+        raise AuthError("Invalid or expired token") from exc
+    if token_tv != int(user.token_version or 0):
+        raise AuthError("Session ended. Please sign in again")
     return user
+
+
+def revoke_tokens(user: User) -> None:
+    """End every session of `user` (the caller commits)."""
+    user.token_version = int(user.token_version or 0) + 1
 
 
 def require_role(*roles: str):

@@ -53,7 +53,7 @@ FontFamilyId = Literal[
     "LiberationSans", "LiberationSerif", "LiberationMono",
     "Arimo", "Carlito", "Caladea", "DejaVuSans", "DejaVuSerif", "Amiri",
 ]
-FitMode = Literal["wrap", "shrink", "overflow"]
+FitMode = Literal["preserve", "wrap", "shrink", "overflow"]
 Align = Literal["left", "center", "right", "justify"]
 
 _finite = {"allow_inf_nan": False}
@@ -551,6 +551,15 @@ class MarkupSavedOut(BaseModel):
 
 
 # -- drafts ---------------------------------------------------------------------
+
+
+class TextFitIn(_Strict):
+    ops: list[TextReplaceOp | TextDeleteOp] = Field(min_length=1, max_length=MAX_OPS)
+
+    @field_validator("ops")
+    @classmethod
+    def _op_ids(cls, value):
+        return _unique_ops(value)
 
 
 class DraftStartIn(_Strict):

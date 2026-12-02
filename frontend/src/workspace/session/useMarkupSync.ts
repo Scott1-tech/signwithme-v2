@@ -140,6 +140,14 @@ export function useMarkupSync({ contractId, editor, store, inSession, onSessionC
         return true;
       } catch (cause) {
         if (isDocumentError(cause, 'draft_active')) {
+          if (inSessionRef.current) {
+            // The draft is OURS (it started while this PUT was on its way,
+            // fix 5): the markup travels with it, nothing is blocked.
+            setStatus('synced');
+            setError(null);
+            sessionChangeRef.current();
+            return false;
+          }
           setStatus('blocked');
           setError('Someone is editing this document; your annotations are kept here and saved when they finish.');
           return false;
@@ -283,6 +291,11 @@ export function useMarkupSync({ contractId, editor, store, inSession, onSessionC
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       const send = async () => {
+        if (inSessionRef.current) {
+          // A draft started since the change was made: it goes with the draft.
+          sessionChangeRef.current();
+          return;
+        }
         if (savingRef.current) {
           againRef.current = true;
           return;
@@ -302,6 +315,14 @@ export function useMarkupSync({ contractId, editor, store, inSession, onSessionC
   }, [store.items, synced, prompt, currentWire, put]);
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  /**
+   * Fix 5: the change just made will travel with a draft that is being
+   * started (the Edit page's first change): it is not PUT on its own.
+   */
+  const holdForSession = useCallback(() => {
+    window.clearTimeout(timerRef.current);
+  }, []);
 
   /**
    * F2: save what is pending NOW (before finalize / an export: the server
@@ -359,8 +380,9 @@ export function useMarkupSync({ contractId, editor, store, inSession, onSessionC
       changedSinceServer,
       refresh,
       flush,
+      holdForSession,
     }),
-    [status, error, prompt, serverBacked, importLocal, keepServer, currentWire, changedSinceServer, refresh, flush],
+    [status, error, prompt, serverBacked, importLocal, keepServer, currentWire, changedSinceServer, refresh, flush, holdForSession],
   );
 }
 

@@ -42,6 +42,8 @@ export interface OverflowNotice {
   linesOver: number;
   neededH: number | null;
   collision: boolean;
+  pageEdge: boolean;
+  fit: FitMode;
 }
 
 interface Props {
@@ -51,6 +53,7 @@ interface Props {
   frame?: PageFrame | null;
   model: PageTextModel | null;
   error: string | null;
+  onRetry: () => void;
   /** Blocks with an op in the draft (framed as edited). */
   editedBlocks: ReadonlySet<string>;
   openBlockId: string | null;
@@ -121,6 +124,7 @@ export const TextBlockLayer = memo(function TextBlockLayer({
   frame = null,
   model,
   error,
+  onRetry,
   editedBlocks,
   openBlockId,
   pending,
@@ -150,6 +154,17 @@ export const TextBlockLayer = memo(function TextBlockLayer({
       title={error ?? undefined}
       style={frameLayerStyle(frame, UNROTATED, scale)}
     >
+      {error && !model && (
+        <div className="tb-page-message" role="alert">
+          Could not load the text on page {pageNumber}. {error}{' '}
+          <button type="button" className="sj-btn" onClick={onRetry}>Retry</button>
+        </div>
+      )}
+      {model?.scanned && (
+        <p className="tb-page-message" role="status">
+          This page is a scanned image. Use Add text to type on it. To edit its existing words, upload a searchable PDF with OCR.
+        </p>
+      )}
       {pending.map(({ block, edit, mask }) => {
         const box = edit.box ?? block.bbox;
         const style = { ...block.style, ...(edit.override ?? {}) };
@@ -241,23 +256,32 @@ export const TextBlockLayer = memo(function TextBlockLayer({
               className="tb-overflow__panel"
               role="alertdialog"
               aria-label="Text does not fit"
-              style={{ left: px(notice.box.x), top: px(notice.box.y + zoneHeight) + 4 }}
+              style={{
+                left: Math.max(0, Math.min(px(notice.box.x), px(model?.width ?? 612) - 344)),
+                ...(px(notice.box.y + zoneHeight) + 120 > px(model?.height ?? 792)
+                  ? { bottom: Math.max(0, px((model?.height ?? 792) - notice.box.y)) + 4 }
+                  : { top: px(notice.box.y + zoneHeight) + 4 }),
+              }}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
             >
               <p className="tb-overflow__text" data-testid="text-overflow-message">
-                {notice.collision
+                {notice.pageEdge
+                  ? 'Some words would fall outside the page. Widen or move the box, or shorten the text.'
+                  : notice.collision
                   ? 'The new text would run into other text on the page.'
-                  : `Text overflows by ${notice.linesOver} line${notice.linesOver === 1 ? '' : 's'}.`}{' '}
-                Neighbouring text is never moved.
+                    : notice.fit === 'preserve'
+                      ? 'This edit needs more room. Shorten the text, widen its box, or choose a smaller size.'
+                      : notice.linesOver > 0 ? `Text overflows by ${notice.linesOver} line${notice.linesOver === 1 ? '' : 's'}.`
+                      : 'This edit needs more room.'}
               </p>
               <div className="tb-overflow__actions">
-                <button type="button" className="sj-btn" data-testid="text-overflow-shrink" onClick={() => onFit(notice.opId, 'shrink')}>
+                <button type="button" className="sj-btn" disabled={notice.fit === 'shrink'} data-testid="text-overflow-shrink" onClick={() => onFit(notice.opId, 'shrink')}>
                   Shrink to fit
                 </button>
-                <button type="button" className="sj-btn" data-testid="text-overflow-overlap" onClick={() => onFit(notice.opId, 'overflow')}>
+                {!notice.pageEdge && <button type="button" className="sj-btn" data-testid="text-overflow-overlap" onClick={() => onFit(notice.opId, 'overflow')}>
                   Allow overlap
-                </button>
+                </button>}
                 <button type="button" className="sj-btn sj-btn--primary" data-testid="text-overflow-keep" onClick={() => onKeepEditing(notice.block)}>
                   Keep editing
                 </button>

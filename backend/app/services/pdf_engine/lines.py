@@ -44,7 +44,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from app.services.pdf_engine.model import Block, Char, Line, Rect, Span, union
+from app.services.pdf_engine.model import Block, Char, Line, PageText, Rect, Span, union
 
 BASELINE_TOL = 0.25
 SIZE_RATIO_MIN = 0.85
@@ -239,24 +239,18 @@ def assemble(raw_blocks: list[RawBlock], separators: list[Separator] | None = No
     for group in groups:
         raws = sorted(group.raw)
         reason = next((raw_blocks[bi].reason for bi in raws if raw_blocks[bi].reason), None)
-        if group.horizontal:
-            # One block per LINE (the Sejda way): a click edits the line under
-            # the pointer, never the whole paragraph around it. Each block is
-            # exactly as large as its own line.
-            for line in _sorted_lines(group.lines):
-                finished.append(
-                    ((round(line.baseline, 2), round(_x0(line), 2)),
-                     Block(id="", bbox=line.bbox, lines=[line], editable=reason is None, reason=reason))
-                )
-            continue
-        # Rotated / vertical text: keep MuPDF's grouping and order.
-        lines = sorted(group.lines, key=lambda line: order_in_stream.get(id(line), 0))
+        lines = (_sorted_lines(group.lines) if group.horizontal else
+                 sorted(group.lines, key=lambda line: order_in_stream[id(line)]))
         bbox = union([raw_blocks[bi].bbox for bi in raws] + [line.bbox for line in lines])
         first = lines[0]
         finished.append(
             ((round(first.baseline, 2), round(_x0(first), 2)), Block(id="", bbox=bbox, lines=lines,
                                                                     editable=reason is None, reason=reason))
         )
+    return _number_blocks(finished)
+
+
+def _number_blocks(finished: list[tuple[tuple[float, float], Block]]) -> list[Block]:
     finished.sort(key=lambda item: item[0])
     blocks: list[Block] = []
     for bi, (_key, block) in enumerate(finished):
@@ -264,3 +258,16 @@ def assemble(raw_blocks: list[RawBlock], separators: list[Separator] | None = No
         block.lines = [replace(line, id=f"b{bi}l{li}") for li, line in enumerate(block.lines)]
         blocks.append(block)
     return blocks
+
+
+def line_edit_view(page: PageText) -> PageText:
+    """Keep the editor's per-line target IDs without discarding the PDF's paragraphs."""
+    finished = []
+    for block in page.blocks:
+        groups = [[line] for line in block.lines] if all(_horizontal(line) for line in block.lines) else [block.lines]
+        for lines in groups:
+            first = lines[0]
+            key = (round(first.baseline, 2), round(_x0(first), 2))
+            box = first.bbox if len(lines) == 1 else block.bbox
+            finished.append((key, replace(block, bbox=box, lines=lines)))
+    return replace(page, blocks=_number_blocks(finished))

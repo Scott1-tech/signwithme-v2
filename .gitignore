@@ -23,6 +23,7 @@ dist/
 *.pfx
 
 # Databases (real contract data / PII) and their backups
+backups/
 *.db
 *.db-journal
 *.db-wal
@@ -43,6 +44,3 @@ tests/acceptance/runs/
 *.log
 .local_run*
 .vite-dev*
-
-# Windows office server backups (scripts/windows/backup.ps1): contract data with SSNs
-/backups/

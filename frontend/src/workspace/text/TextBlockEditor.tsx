@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { editorFontCss } from '../../lib/editorFonts';
 import { unrotateVector, type Quarter } from '../../lib/viewport';
 import { lineTopFor, type BoxPt } from './textOps';
@@ -15,10 +15,16 @@ import type { EditableBlock, TextStyle } from './useServerTextModel';
  * is the server's preview WITHOUT this block (`…/preview?hide=<block>`), and
  * until that preview is painted a mask of the paper's own colour stands in.
  *
- * Keys: Enter = done (Shift+Enter = a new line), Esc = cancel, Ctrl+B /
- * Ctrl+I = bold / italic of the block, Backspace / Delete / Shift+arrows /
- * Ctrl+arrows = the browser's own. Paste is plain text, NFC. Nothing typed
- * here reaches the workspace's one-letter shortcuts.
+ * Keys: Enter = done (Shift+Enter = a new line), Esc = done too -- like
+ * Sejda, leaving the editor by Enter, Esc or a click elsewhere always KEEPS
+ * what was typed (Undo takes it back); Ctrl+B / Ctrl+I = bold / italic of the
+ * block, Backspace / Delete / Shift+arrows / Ctrl+arrows = the browser's own.
+ * Paste is plain text, NFC. Nothing typed here reaches the workspace's
+ * one-letter shortcuts.
+ *
+ * `hug` (the box is the editor's own, widened to the page margin -- see
+ * `autoBoxFor`): the frame is as wide as its text, so typing more simply
+ * extends the line to the right, and it wraps only where the box ends.
  */
 
 interface Props {
@@ -32,13 +38,14 @@ interface Props {
   initialSelection: [number, number];
   style: TextStyle;
   box: BoxPt;
+  /** The box was not set by hand: the frame hugs the text and grows up to `box.w`. */
+  hug?: boolean;
   /** The block may be moved (the toolbar's ✥ Move). */
   moving: boolean;
   pageWidth: number;
   pageHeight: number;
   onText: (text: string) => void;
   onCommit: (text: string) => void;
-  onCancel: () => void;
   onToggle: (which: 'bold' | 'italic') => void;
   /** A new box (moved / widened by hand). */
   onBox: (box: BoxPt) => void;
@@ -79,17 +86,18 @@ export function TextBlockEditor({
   initialSelection,
   style,
   box,
+  hug = false,
   moving,
   pageWidth,
   pageHeight,
   onText,
   onCommit,
-  onCancel,
   onToggle,
   onBox,
   handleRef,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   if (handleRef) {
     handleRef.current = {
       read: () => readEditable(ref.current),
@@ -142,8 +150,9 @@ export function TextBlockEditor({
       return;
     }
     if (event.key === 'Escape') {
+      // Esc closes the editor and KEEPS the edit (Sejda); Undo takes it back.
       event.preventDefault();
-      onCancel();
+      onCommit(read());
       return;
     }
     if (mod && (event.key === 'b' || event.key === 'B')) {
@@ -168,7 +177,10 @@ export function TextBlockEditor({
     target.setPointerCapture(event.pointerId);
     const startX = event.clientX;
     const startY = event.clientY;
-    const start = { ...box };
+    // A hugging frame is dragged as it is drawn (as wide as its text, plus a
+    // little slack for the printed face), not as its box up to the page margin.
+    const shown = hug && frameRef.current ? frameRef.current.offsetWidth / scale + 2 : box.w;
+    const start = { ...box, w: Math.min(box.w, Math.max(8, shown)) };
     const onMove = (move: PointerEvent) => {
       const { x: dx, y: dy } = unrotateVector((move.clientX - startX) / scale, (move.clientY - startY) / scale, turn);
       if (kind === 'width') {
@@ -196,15 +208,52 @@ export function TextBlockEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, the starting text
   }, []);
 
-  const frame: CSSProperties = {
-    left: px(box.x),
-    top: px(top),
-    width: px(box.w),
-    minHeight: px(Math.max(lineHeight, box.h)),
-  };
+  // Reuse the PDF's own loaded FontFace (registered by pdf.js) when the user
+  // hasn't switched away from the block's original family, avoiding font jump.
+  const liveFont = useMemo(() => {
+    const fallback = editorFontCss(style.family);
+    const sameStyle =
+      style.family === block.style.family &&
+      style.bold === block.style.bold &&
+      style.italic === block.style.italic;
+    if (!sameStyle || !block.originalFont || typeof document === 'undefined' || !document.fonts) {
+      return { family: fallback, embedded: false };
+    }
+    const stripped = block.originalFont.replace(/^[A-Z]{6}\+/, '').toLowerCase();
+    for (const face of document.fonts) {
+      if (face.status !== 'loaded') continue;
+      const clean = face.family.replace(/^["']|["']$/g, '');
+      if (clean.toLowerCase() === stripped || clean.toLowerCase().includes(stripped)) {
+        return { family: `"${clean}", ${fallback}`, embedded: true };
+      }
+    }
+    return { family: fallback, embedded: false };
+  }, [block.originalFont, block.style.bold, block.style.family, block.style.italic, style.bold, style.family, style.italic]);
+
+  const frame: CSSProperties = hug
+    ? {
+        left: px(box.x),
+        top: px(top),
+        width: 'max-content',
+        minWidth: px(Math.min(block.bbox.w, box.w)),
+        maxWidth: px(box.w),
+        minHeight: px(Math.max(lineHeight, box.h)),
+      }
+    : {
+        left: px(box.x),
+        top: px(top),
+        width: px(box.w),
+        minHeight: px(Math.max(lineHeight, box.h)),
+      };
 
   return (
-    <div className="tb-editor-frame" style={frame} data-testid="text-block-editor-frame">
+    <div
+      ref={frameRef}
+      className="tb-editor-frame"
+      style={frame}
+      data-testid="text-block-editor-frame"
+      data-hug={hug ? 'true' : undefined}
+    >
       <div
         ref={ref}
         className="tb-editor"
@@ -225,9 +274,10 @@ export function TextBlockEditor({
         suppressContentEditableWarning
         spellCheck={false}
         style={{
-          fontFamily: editorFontCss(style.family),
+          fontFamily: liveFont.family,
           fontWeight: style.bold ? 700 : 400,
           fontStyle: style.italic ? 'italic' : 'normal',
+          fontSynthesis: liveFont.embedded ? 'none' : undefined,
           fontSize: px(style.size),
           lineHeight: `${px(lineHeight)}px`,
           color: style.color,

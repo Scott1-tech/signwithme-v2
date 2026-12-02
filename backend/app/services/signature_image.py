@@ -136,10 +136,8 @@ def remove_background(rgba: Image.Image) -> Image.Image | None:
     inked = sum(alpha_histogram[INK_ALPHA_THRESHOLD:])
     if inked == 0 or sum(alpha_histogram[128:]) > MAX_PLAUSIBLE_INK * total:
         return None
-    # The uploaded colours are kept exactly as they are: only the paper becomes
-    # transparent. (The earlier defringe step darkened the ink to avoid a pale
-    # edge, which visibly changed the colour of an uploaded signature.)
-    result = rgb.copy()
+    # Mixed paper-and-ink pixels need their paper colour removed as well as their alpha.
+    result = _defringe(rgb, paper, distance, alpha)
     result.putalpha(alpha)
     return result
 

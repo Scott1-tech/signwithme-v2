@@ -9,8 +9,6 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
-# The editor's libraries and fonts change only with a release.
-/editor/vendor/*
-  Cache-Control: public, max-age=604800
+# The fonts change only with a release.
 /fonts/*
   Cache-Control: public, max-age=604800
