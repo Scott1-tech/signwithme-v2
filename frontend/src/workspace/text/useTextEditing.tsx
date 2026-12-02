@@ -508,6 +508,10 @@ export function useTextEditing({
       const target = event.target as Element | null;
       if (!target || typeof target.closest !== 'function') return;
       if (target.closest('.tb-editor-frame, .tb-toolbar, .tb-block, .tb-overflow__panel')) return;
+      // «Apply changes» commits the open editor itself, then saves. Committing
+      // here, on the press, would re-render that button (disabled while the
+      // draft starts) before its click, and the click would be lost.
+      if (target.closest('[data-testid="editor-save"]')) return;
       commitOpen();
     };
     document.addEventListener('pointerdown', onDown, true);

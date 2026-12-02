@@ -237,7 +237,7 @@ export function useEditSession({
     sessionId,
     payload,
     revisionRef,
-    active: mode === 'edit',
+    active: () => modeRef.current === 'edit',
     onSaving: () => setStatus('saving'),
     onSaved: (out, stillDirty) => {
       setRevision(out.revision);
@@ -600,6 +600,7 @@ export function useEditSession({
     autosave.stop();
     applyOps([]);
     dropChannel('ops');
+    modeRef.current = 'view';
     setMode('view');
     setStatus('idle');
     setConflict(null);
