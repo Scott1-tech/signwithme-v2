@@ -213,18 +213,19 @@ export function FloatingToolbar({
   const groups = useMemo(() => {
     const all = propertyGroupsFor(properties.kind, Boolean(properties.editor));
     // Sejda: a selected object's formatting floats over it (`floatGroups`), never in the row.
-    if (basics && (toolId === 'edit-text' || toolId === 'select' || properties.hasSelection)) {
-      return all.filter((id) => id === 'history');
-    }
+    if (basics) return all.filter((id) => id === 'history');
     return onlyGroups ? all.filter((id) => onlyGroups.includes(id)) : all;
   }, [properties.kind, properties.editor, properties.hasSelection, onlyGroups, basics, toolId]);
   /** The selected object's own toolbar, floating above it (Edit page). */
   const floatGroups = useMemo(() => {
-    if (!basics || !properties.hasSelection) return [];
+    if (!basics) return [];
+    // Nothing selected: the armed tool's own look (for the next object), except
+    // for the tools whose object has its own toolbar (text) or none (Select).
+    if (!properties.hasSelection && (toolId === 'edit-text' || toolId === 'select')) return [];
     return propertyGroupsFor(properties.kind, Boolean(properties.editor)).filter(
       (id) => id !== 'history' && (!onlyGroups || onlyGroups.includes(id)),
     );
-  }, [basics, properties.hasSelection, properties.kind, properties.editor, onlyGroups]);
+  }, [basics, properties.hasSelection, properties.kind, properties.editor, onlyGroups, toolId]);
   const floating = useFloatingPanel(stageRef, panelRef);
   const { placement, dragPosition, narrow, stageSize } = floating;
 
@@ -1034,8 +1035,18 @@ export function FloatingToolbar({
       )}
 
       {floatGroups.length > 0 && (
-        <FloatAbove anchor=".swm-ann.is-selected, .swm-ann[data-selected='true']" testId="object-toolbar-float">
-          <div className="ws-object-toolbar" role="toolbar" aria-label="Selected object" data-testid="object-toolbar">
+        <FloatAbove
+          anchor={properties.hasSelection ? ".swm-ann.is-selected, .swm-ann[data-selected='true']" : '[data-testid="editor-toolbar"]'}
+          below={!properties.hasSelection}
+          gap={properties.hasSelection ? 12 : 4}
+          testId={properties.hasSelection ? 'object-toolbar-float' : 'tool-options-float'}
+        >
+          <div
+            className="ws-object-toolbar"
+            role="toolbar"
+            aria-label={properties.hasSelection ? 'Selected object' : 'Options of the armed tool'}
+            data-testid={properties.hasSelection ? 'object-toolbar' : 'tool-options'}
+          >
             <PropertiesBar groups={floatGroups} {...properties} />
           </div>
         </FloatAbove>

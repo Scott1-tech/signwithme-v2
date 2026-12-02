@@ -12,12 +12,15 @@ export function FloatAbove({
   children,
   gap = 12,
   testId,
+  below = false,
 }: {
   /** CSS selector of the element the toolbar belongs to. */
   anchor: string;
   children: ReactNode;
   gap?: number;
   testId?: string;
+  /** Right under the anchor instead (a strip under a toolbar). */
+  below?: boolean;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -42,7 +45,7 @@ export function FloatAbove({
       const topLimit = 64;
       let top = rect.top - height - gap;
       let side = 'above';
-      if (top < topLimit && rect.bottom + gap + height <= viewH - 4) {
+      if (below || (top < topLimit && rect.bottom + gap + height <= viewH - 4)) {
         top = rect.bottom + gap;
         side = 'below';
       }
@@ -58,7 +61,7 @@ export function FloatAbove({
     };
     place();
     return () => window.cancelAnimationFrame(frame);
-  }, [anchor, gap]);
+  }, [anchor, gap, below]);
 
   return createPortal(
     <div ref={ref} className="tb-float" data-testid={testId} style={{ visibility: 'hidden' }}>
