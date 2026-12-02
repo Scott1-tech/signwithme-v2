@@ -253,6 +253,9 @@ export function TextBlockEditor({
       style={frame}
       data-testid="text-block-editor-frame"
       data-hug={hug ? 'true' : undefined}
+      // A press on the border or a handle is the frame's own: never a click on the page.
+      onPointerDown={stop}
+      onClick={(event) => event.stopPropagation()}
     >
       <div
         ref={ref}
@@ -302,17 +305,26 @@ export function TextBlockEditor({
         title="Drag to change the width"
         onPointerDown={drag('width')}
       />
-      {moving && (
+      {/* Sejda: the frame's own border drags the text; the grip is a bigger target. */}
+      {(['top', 'bottom', 'left'] as const).map((edge) => (
         <span
-          className="tb-editor__move"
-          data-testid="text-block-move-handle"
-          aria-label="Drag to move the text"
+          key={edge}
+          className={`tb-editor__edge tb-editor__edge--${edge}`}
+          data-testid={`text-block-edge-${edge}`}
+          aria-hidden="true"
           title="Drag to move the text"
           onPointerDown={drag('move')}
-        >
-          ✥
-        </span>
-      )}
+        />
+      ))}
+      <span
+        className={`tb-editor__move${moving ? ' is-on' : ''}`}
+        data-testid="text-block-move-handle"
+        aria-label="Drag to move the text"
+        title="Drag to move the text"
+        onPointerDown={drag('move')}
+      >
+        ✥
+      </span>
     </div>
   );
 }

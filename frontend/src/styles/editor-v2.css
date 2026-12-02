@@ -148,6 +148,10 @@
   border-radius: 2px;
   cursor: ew-resize;
 }
+.tb-editor__edge { position: absolute; cursor: move; z-index: 1; }
+.tb-editor__edge--top { left: -6px; right: -6px; top: -7px; height: 6px; }
+.tb-editor__edge--bottom { left: -6px; right: -6px; bottom: -7px; height: 6px; }
+.tb-editor__edge--left { left: -7px; top: -6px; bottom: -6px; width: 6px; }
 .tb-editor__move {
   position: absolute;
   left: -22px;

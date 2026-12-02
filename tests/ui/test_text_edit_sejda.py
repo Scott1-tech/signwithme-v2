@@ -5,7 +5,9 @@
   * typed words extend the line to the right: the op carries the line's own
     place widened to the page margin, with fit "shrink";
   * Esc, Enter and a click elsewhere all KEEP the edit; Ctrl+Z takes it back;
-  * «Apply changes» saves a new version, even pressed with the editor open.
+  * «Apply changes» saves a new version, even pressed with the editor open;
+  * the text toolbar floats right above the selected text, in one row;
+  * a text is moved by dragging it (or the open editor's border), no «Move» mode.
 
 Same mocked server as `test_text_edit_v2.py` (`_docmock.DocMock`).
 Run: python tests/ui/test_text_edit_sejda.py   (the dev server must be up).
@@ -160,6 +162,82 @@ def _(page, mock: MockApi) -> None:
     truthy(CARRIER + " (edited)" in saved, f"the new version has the added words ({saved})")
     truthy(CARRIER in [line.text for line in doc.versions[1]["pages"][0]], "version 1 is still the upload")
     page.wait_for_selector('[data-testid="workspace"][data-session="view"]', timeout=10000)
+    equals(mock.page_errors, [], "no uncaught error")
+
+
+def _overlap(a: dict, b: dict) -> bool:
+    return a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"]
+
+
+@test("the_text_toolbar_floats_over_the_selected_text_in_one_row")
+def _(page, mock: MockApi) -> None:
+    install(mock)
+    open_edit_page(page, mock)
+    click_line(page, TERMS)
+    page.wait_for_timeout(150)
+    bar = page.locator('[data-testid="text-toolbar-float"] [data-testid="text-toolbar"]')
+    equals(bar.count(), 1, "one floating text toolbar")
+    equals(page.locator('.edit-inspector [data-testid="text-toolbar"]').count(), 0, "not docked above the page")
+    tb, frame = bar.bounding_box(), page.locator('[data-testid="text-block-editor-frame"]').bounding_box()
+    truthy(tb["y"] + tb["height"] <= frame["y"] + 1, f"above the text ({tb} / {frame})")
+    truthy(frame["y"] - (tb["y"] + tb["height"]) < 24, "right above it, not far away")
+    truthy(_overlap(tb, frame), "over the text, horizontally")
+    truthy(tb["height"] < 60, f"one row ({tb['height']:.0f}px)")
+    equals(page.locator('[data-testid="text-move"]').count(), 0, "no «Move text» mode button")
+    # It follows the text: scroll the page and it stays right above.
+    page.mouse.wheel(0, 120)
+    page.wait_for_timeout(200)
+    tb2, frame2 = bar.bounding_box(), page.locator('[data-testid="text-block-editor-frame"]').bounding_box()
+    approx(frame2["y"] - (tb2["y"] + tb2["height"]), frame["y"] - (tb["y"] + tb["height"]), 2, "still the same gap")
+    equals(mock.page_errors, [], "no uncaught error")
+
+
+@test("dragging_a_text_moves_it_without_a_move_mode")
+def _(page, mock: MockApi) -> None:
+    doc = install(mock)
+    open_edit_page(page, mock)
+    block = page.locator(f'.tb-block[data-text="{TERMS}"]')
+    box = block.bounding_box()
+    scale = box["width"] / float(block.get_attribute("data-w-pt"))
+    x0, y0 = box["x"] + 30, box["y"] + box["height"] / 2
+    page.mouse.move(x0, y0)
+    page.mouse.down()
+    for step in range(1, 9):
+        page.mouse.move(x0 + step * 5 * scale, y0 + step * 5 * scale)
+    page.mouse.up()
+    page.wait_for_selector(EDITOR, timeout=5000)
+    editor = page.locator(EDITOR)
+    approx(float(editor.get_attribute("data-x-pt")), 72 + 40, 1.5, "moved 40pt right")
+    page.keyboard.press("Escape")
+    wait_ops(page, doc, 1)
+    op = ops_of(doc)[0]
+    approx(op["box"]["x_pt"] - op["target"]["bbox"]["x_pt"], 40, 1.5, "the op moves it 40pt right")
+    approx(op["box"]["y_pt"] - op["target"]["bbox"]["y_pt"], 40, 1.5, "and 40pt down")
+    equals("".join(run["text"] for run in op["runs"]), TERMS, "the text itself is unchanged")
+    # The moved text is grabbed where it is NOW, and dragged again.
+    moved_block = page.locator(f'.tb-block[data-text="{TERMS}"]')
+    equals(moved_block.get_attribute("data-moved"), "true", "the block knows it moved")
+    box = moved_block.bounding_box()
+    approx(box["x"] - x0 + 30, 40 * scale, 3, "its frame is at the new place")
+    x1, y1 = box["x"] + 30, box["y"] + box["height"] / 2
+    page.mouse.move(x1, y1)
+    page.mouse.down()
+    page.mouse.move(x1 + 20 * scale, y1, steps=6)
+    page.mouse.up()
+    page.keyboard.press("Escape")
+    truthy(wait_until(page, lambda: abs(ops_of(doc)[0]["box"]["x_pt"] - 72 - 60) < 1.5, 8000), "dragged 20pt further")
+    equals(len(ops_of(doc)), 1, "still one op for that text")
+    # The open editor moves by its border too.
+    click_line(page, CARRIER)
+    edge = page.locator('[data-testid="text-block-edge-top"]').bounding_box()
+    page.mouse.move(edge["x"] + 40, edge["y"] + edge["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(edge["x"] + 40, edge["y"] + edge["height"] / 2 + 10 * scale, steps=5)
+    page.mouse.up()
+    page.keyboard.press("Escape")
+    wait_ops(page, doc, 2)
+    moved = [op for op in ops_of(doc) if "".join(run["text"] for run in op["runs"]) == CARRIER][0]
+    approx(moved["box"]["y_pt"] - moved["target"]["bbox"]["y_pt"], 10, 1.5, "the border dragged it 10pt down")
     equals(mock.page_errors, [], "no uncaught error")
 
 

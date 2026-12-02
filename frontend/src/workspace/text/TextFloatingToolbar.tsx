@@ -13,9 +13,7 @@ interface Props {
   fit: FitMode;
   onFit: (value: FitMode) => void;
   onAccept: () => void;
-  moving: boolean;
   onStyle: (change: StyleOverride) => void;
-  onMove: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
   onDone: () => void;
@@ -38,9 +36,7 @@ export function TextFloatingToolbar({
   fit,
   onFit,
   onAccept,
-  moving,
   onStyle,
-  onMove,
   onDuplicate,
   onDelete,
   onDone,
@@ -51,7 +47,6 @@ export function TextFloatingToolbar({
   onLink,
 }: Props) {
   const [sizeOpen, setSizeOpen] = useState(false);
-  const [more, setMore] = useState(false);
   const [colorOpen, setColorOpen] = useState(false);
   const [sizeText, setSizeText] = useState(String(style.size));
   useEffect(() => setSizeText(String(style.size)), [style.size]);
@@ -69,14 +64,14 @@ export function TextFloatingToolbar({
     <div
       className="tb-toolbar"
       role="toolbar"
+      data-layout="one-row"
       aria-label="Selected text formatting"
       data-testid="text-toolbar"
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
-      <label className="edit-fit">
-        <span>Text fit</span>
-        <select value={fit} data-testid="text-fit" onChange={(event) => { onFit(event.target.value as FitMode); onDone(); }}>
+      <label className="edit-fit" title="When the new text is longer than the old">
+        <select aria-label="Text fit" value={fit} data-testid="text-fit" onChange={(event) => { onFit(event.target.value as FitMode); onDone(); }}>
           <option value="preserve">Preserve layout</option>
           <option value="wrap">Allow wider line</option>
           <option value="shrink">Shrink to fit</option>
@@ -222,10 +217,7 @@ export function TextFloatingToolbar({
         )}
       </div>
 
-      <button type="button" className="tb-btn edit-format-more" aria-expanded={more}
-        onMouseDown={keepFocus} onClick={() => setMore(!more)}>More options</button>
-      <button type="button" className="tb-btn edit-line-done" onMouseDown={keepFocus} onClick={onAccept}>Done</button>
-      {more && <div className="edit-format-extra">
+      <span className="tb-sep" aria-hidden="true" />
       {onAlign && (
         <select
           className="tb-btn tb-select"
@@ -276,18 +268,6 @@ export function TextFloatingToolbar({
           Link
         </button>
       )}
-      <span className="tb-sep" aria-hidden="true" />
-      <button
-        type="button"
-        className={`tb-btn${moving ? ' is-on' : ''}`}
-        data-testid="text-move"
-        aria-pressed={moving}
-        title="Move — drag the ✥ handle"
-        onMouseDown={keepFocus}
-        onClick={onMove}
-      >
-        Move text
-      </button>
       <button
         type="button"
         className="tb-btn"
@@ -306,9 +286,9 @@ export function TextFloatingToolbar({
         onMouseDown={keepFocus}
         onClick={onDelete}
       >
-        Delete text
+        Delete
       </button>
-      </div>}
+      <button type="button" className="tb-btn edit-line-done" data-testid="text-done" onMouseDown={keepFocus} onClick={onAccept}>Done</button>
       <div className="text-fit-feedback" role="status" data-warning={feedback?.blocked || undefined}>{feedback?.message}</div>
     </div>
   );

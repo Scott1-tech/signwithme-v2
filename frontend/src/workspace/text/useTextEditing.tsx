@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { ApiError } from '../../api/client';
 import { isTextOp, type Align, type DocumentOp, type FitMode, type Hex } from '../../api/document';
 import type { EditorDocument } from '../../hooks/useContractDocument';
@@ -27,6 +26,7 @@ import { useLiveFit } from './liveFit';
 import { TextBlockEditor, type EditorHandle } from './TextBlockEditor';
 import { TextBlockLayer, type OverflowNotice, type PendingEdit } from './TextBlockLayer';
 import { TextFloatingToolbar } from './TextFloatingToolbar';
+import { FloatAbove } from './FloatAbove';
 import {
   autoBoxFor,
   editOf,
@@ -175,6 +175,8 @@ export function useTextEditing({
   }, []);
   const [liveText, setLiveText] = useState('');
   const handleRef = useRef<EditorHandle | null>(null);
+  /** A text being dragged by itself (Sejda): its box when the drag started. */
+  const dragRef = useRef<{ blockId: string; start: BoxPt } | null>(null);
   const tokenRef = useRef(0);
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -643,6 +645,19 @@ export function useTextEditing({
 
   /* -- what the page draws -------------------------------------------------------- */
 
+  /** Blocks whose op puts them somewhere else: x/y of their new place. */
+  const movedOf = (pageOps: DocumentOp[]) => {
+    const map = new Map<string, { x: number; y: number }>();
+    pageOps.forEach((op) => {
+      if (op.kind !== 'text.replace' || !op.box) return;
+      const from = op.target.bbox;
+      if (Math.abs(op.box.x_pt - from.x_pt) > 0.5 || Math.abs(op.box.y_pt - from.y_pt) > 0.5) {
+        map.set(op.target.block_id, { x: op.box.x_pt, y: op.box.y_pt });
+      }
+    });
+    return map;
+  };
+
   const overflowByOp = useMemo(() => {
     const map = new Map<string, Pick<OverflowNotice, 'linesOver' | 'neededH' | 'collision' | 'pageEdge'>>();
     session.warnings.forEach((warning) => {
@@ -724,7 +739,7 @@ export function useTextEditing({
               handleRef={handleRef}
             />
             </div>
-            {inspector && createPortal(<TextFloatingToolbar
+            {<FloatAbove anchor='[data-testid="text-block-editor-frame"]' testId="text-toolbar-float"><TextFloatingToolbar
               feedback={fitCheck}
               fit={current.fit}
               onFit={(fit) => {
@@ -735,13 +750,7 @@ export function useTextEditing({
               style={style}
               originalFont={current.block.originalFont}
               substitute={current.block.style.family}
-              moving={current.moving}
               onStyle={changeStyle}
-              onMove={() => {
-                const latest = openRef.current;
-                // The box becomes the user's only when it is dragged (`onBox`).
-                if (latest) setOpen({ ...latest, moving: !latest.moving });
-              }}
               onDuplicate={duplicateOpen}
               onDelete={deleteOpen}
               onDone={() => window.setTimeout(() => handleRef.current?.focus(), 0)}
@@ -765,7 +774,7 @@ export function useTextEditing({
                     }
                   : undefined
               }
-            />, inspector)}
+            /></FloatAbove>}
           </>
         );
       }
@@ -778,6 +787,7 @@ export function useTextEditing({
           error={models.errors.get(uid) ?? null}
           onRetry={() => void requestModel(uid)}
           editedBlocks={new Set(pageOps.filter(isTextOp).map((op) => op.target.block_id))}
+          movedTo={movedOf(pageOps)}
           openBlockId={current?.block.id ?? null}
           pending={pending}
           overflow={overflow}
@@ -803,6 +813,34 @@ export function useTextEditing({
           }}
           onFit={fitOp}
           onKeepEditing={(block) => openBlock(page, block, null, 1)}
+          onDrag={(block, dx, dy, phase) => {
+            if (phase === 'start') {
+              if (!editing && (session.lock || session.recovery || (session.capabilities && !session.capabilities.can_edit))) {
+                dragRef.current = null;
+                return;
+              }
+              if (openRef.current?.block.id !== block.id) openBlock(page, block, null, 1);
+              const latest = openRef.current;
+              if (!latest || latest.block.id !== block.id) {
+                dragRef.current = null;
+                return;
+              }
+              dragRef.current = { blockId: block.id, start: latest.box ?? latest.block.bbox };
+              return;
+            }
+            const drag = dragRef.current;
+            const latest = openRef.current;
+            if (!drag || !latest || latest.block.id !== drag.blockId) return;
+            const size = flatSizeOf(page) ?? { width: model?.width ?? 612, height: model?.height ?? 792 };
+            const start = drag.start;
+            const x = Math.min(Math.max(0, start.x + dx), Math.max(0, size.width - start.w));
+            const y = Math.min(Math.max(0, start.y + dy), Math.max(0, size.height - start.h));
+            setOpen({ ...latest, box: { ...start, x, y }, userBox: true });
+            if (phase === 'end') {
+              dragRef.current = null;
+              window.setTimeout(() => handleRef.current?.focus(), 0);
+            }
+          }}
         >
           {editorNode}
         </TextBlockLayer>

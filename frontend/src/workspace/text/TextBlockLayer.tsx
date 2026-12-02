@@ -1,7 +1,7 @@
-import { memo, type CSSProperties, type ReactNode } from 'react';
+import { memo, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { FitMode } from '../../api/document';
 import { editorFontCss } from '../../lib/editorFonts';
-import { clientToLayerPt, frameLayerStyle, UNROTATED, type PageFrame } from '../../lib/viewport';
+import { clientToLayerPt, frameLayerStyle, unrotateVector, UNROTATED, type PageFrame } from '../../lib/viewport';
 import { lineTopFor, type BoxPt, type EditResult } from './textOps';
 import { reasonText, type EditableBlock, type PageTextModel } from './useServerTextModel';
 
@@ -56,6 +56,8 @@ interface Props {
   onRetry: () => void;
   /** Blocks with an op in the draft (framed as edited). */
   editedBlocks: ReadonlySet<string>;
+  /** Where a moved block is now (its op's box): it is clicked and dragged there. */
+  movedTo?: ReadonlyMap<string, { x: number; y: number }>;
   openBlockId: string | null;
   pending: readonly PendingEdit[];
   overflow: readonly OverflowNotice[];
@@ -64,8 +66,16 @@ interface Props {
   onOpen: (block: EditableBlock, point: { x: number; y: number }, clicks: number) => void;
   onFit: (opId: string, fit: FitMode) => void;
   onKeepEditing: (block: EditableBlock) => void;
+  /**
+   * Sejda: press on a text and drag it -- the text moves (no «Move» mode).
+   * `dx`/`dy` in page points from where the press started; `end` on release.
+   */
+  onDrag?: (block: EditableBlock, dx: number, dy: number, phase: 'start' | 'move' | 'end') => void;
   children?: ReactNode;
 }
+
+/** A press that travels less than this (screen px) is a click, not a drag. */
+const DRAG_SLOP_PX = 4;
 
 /** A run of at least this many '_' in a row is a blank to fill in, not text to edit. */
 const BLANK_MIN_CHARS = 3;
@@ -126,6 +136,7 @@ export const TextBlockLayer = memo(function TextBlockLayer({
   error,
   onRetry,
   editedBlocks,
+  movedTo,
   openBlockId,
   pending,
   overflow,
@@ -133,8 +144,42 @@ export const TextBlockLayer = memo(function TextBlockLayer({
   onOpen,
   onFit,
   onKeepEditing,
+  onDrag,
   children,
 }: Props) {
+  /** A press that became a drag: the click that follows it opens nothing. */
+  const startDrag = (block: EditableBlock) => (event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (!onDrag || !block.editable || event.button !== 0) return;
+    const target = event.currentTarget;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const turn = frame?.rotation ?? 0;
+    let dragging = false;
+    const delta = (move: PointerEvent) => unrotateVector((move.clientX - startX) / scale, (move.clientY - startY) / scale, turn);
+    const onMove = (move: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < DRAG_SLOP_PX) return;
+        dragging = true;
+        target.dataset.dragged = 'true';
+        try { target.setPointerCapture(event.pointerId); } catch { /* released already */ }
+        onDrag(block, 0, 0, 'start');
+      }
+      const { x, y } = delta(move);
+      onDrag(block, x, y, 'move');
+    };
+    const onUp = (up: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!dragging) return;
+      const { x, y } = delta(up);
+      onDrag(block, x, y, 'end');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
   const px = (value: number) => value * scale;
   const boxStyle = (box: BoxPt): CSSProperties => ({
     left: px(box.x),
@@ -234,11 +279,21 @@ export const TextBlockLayer = memo(function TextBlockLayer({
             data-size={block.style.size}
             aria-label={block.editable ? `Edit text: ${block.text}` : `Cannot edit: ${reasonText(block.reason)}`}
             aria-disabled={!block.editable}
-            title={block.editable ? 'Click to edit this text' : reasonText(block.reason)}
-            style={{ ...boxStyle(block.bbox), clipPath: clickableClip(block, scale) }}
-            onPointerDown={(event) => event.stopPropagation()}
+            title={block.editable ? 'Click to edit this text, drag to move it' : reasonText(block.reason)}
+            data-moved={movedTo?.has(block.id) ? 'true' : undefined}
+            style={(() => {
+              const at = movedTo?.get(block.id);
+              return at
+                ? boxStyle({ ...block.bbox, x: at.x, y: at.y })
+                : { ...boxStyle(block.bbox), clipPath: clickableClip(block, scale) };
+            })()}
+            onPointerDown={startDrag(block)}
             onClick={(event) => {
               event.stopPropagation();
+              if (event.currentTarget.dataset.dragged) {
+                delete event.currentTarget.dataset.dragged;
+                return;
+              }
               if (!block.editable || open) return;
               const layer = event.currentTarget.parentElement as HTMLElement;
               onOpen(block, clientToLayerPt(layer, event.clientX, event.clientY, frame, UNROTATED, scale), event.detail);
