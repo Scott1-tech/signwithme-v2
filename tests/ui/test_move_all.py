@@ -7,8 +7,8 @@ for every way a mark can be moved on the signing page:
 
 * the mouse, on the slot box, on the placed signature image and on the date
   text (screen px -> PDF pt, screen UP = positive dy);
-* the per-slot ▲▼ steppers of a date slot;
-* the "Move together" pads (signatures / dates / everything), which shift
+* the Placement panel's nudge pad (Signatures / Dates / All, 0.5 or 2 pt a
+  press), which shifts
   every slot's own `slot_offsets_x_pt` / `slot_offsets_pt` entry -- nothing
   new is sent to the server and the global ±20 pt offsets are left alone;
 * the page-edge clamp of every slot on its own page, including a document
@@ -38,10 +38,8 @@ from _harness import (  # noqa: E402
     ensure_target_is_up,
     equals,
     open_sign,
-    panel_number,
     seed_layout,
     slot,
-    slot_stepper,
     snapshot,
     stored_layout,
     truthy,
@@ -58,9 +56,37 @@ BASE_LAYOUT = {
 }
 
 
-def together(page, group: str, direction: str):
-    """`group` is Signatures / Dates / Everything."""
-    return page.get_by_role("button", name=f"{group} together: move {direction}", exact=True)
+class _Pad:
+    """One direction of the Placement panel's nudge pad, for one group.
+
+    `click()` is a 0.5 pt step, `click(modifiers=["Shift"])` a 2 pt one (the
+    old «Move together» stepper's Shift).
+    """
+
+    def __init__(self, page, group: str, direction: str) -> None:
+        self.page = page
+        self.group = {"Everything": "All"}.get(group, group)
+        self.direction = direction
+
+    def _panel(self):
+        panel = self.page.locator('[data-testid="layout-panel"]')
+        if not panel.is_visible():
+            self.page.get_by_role("button", name="Placement").first.click()
+            panel.wait_for(state="visible", timeout=10000)
+        return panel
+
+    def click(self, modifiers=None) -> None:
+        panel = self._panel()
+        panel.get_by_role("radio", name=self.group, exact=True).click()
+        step = "2 pt" if modifiers and "Shift" in modifiers else "0.5 pt"
+        panel.get_by_role("radio", name=step, exact=True).click()
+        panel.get_by_role("button", name=f"Nudge {self.direction}").click()
+        self.page.wait_for_timeout(80)
+
+
+def together(page, group: str, direction: str) -> _Pad:
+    """`group` is Signatures / Dates / Everything (the pad's «All»)."""
+    return _Pad(page, group, direction)
 
 
 def drag_locator(page, locator, dx_px: float, dy_px: float, steps: int = 12) -> None:
@@ -174,17 +200,17 @@ def _(page, mock: MockApi):
 # 5  Per-slot vertical stepper on a date slot
 # --------------------------------------------------------------------------
 
-@test("date_slot_vertical_stepper_moves_up_and_down")
+@test("date_nudge_moves_up_and_down")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
     apply_dates_to_all(page)
-    slot_stepper(page, "date_2", "up").click(modifiers=["Shift"])
-    equals(panel_number(page, "offset-slot-date_2"), 2.0, "▲ Shift = +2 pt")
+    together(page, "Dates", "up").click(modifiers=["Shift"])
+    equals(offsets(page, mock)[1].get("date_2"), 2.0, "2 pt up")
     approx(by_field(snapshot(page)["dates"], "date_2")["baselinePt"], 400 - DATE_INK_GAP - 2, 0.01,
            "baseline moved up 2 pt")
     for _ in range(3):
-        slot_stepper(page, "date_2", "down").click()
-    equals(panel_number(page, "offset-slot-date_2"), 0.5, "three ▼ = -1.5 pt")
+        together(page, "Dates", "down").click()
+    equals(offsets(page, mock)[1].get("date_2"), 0.5, "three 0.5 pt steps down")
 
 
 # --------------------------------------------------------------------------
@@ -209,7 +235,7 @@ def _(page, mock: MockApi):
     approx(by_field(state["slots"], "sig_1")["bottomPt"], 198.0, 0.01, "sig_1 box on screen")
     approx(by_field(state["placed"], "sig_2")["leftPt"], 72.5, 0.01, "sig_2 image follows dx")
     approx(by_field(state["slots"], "date_1")["bottomPt"], 199.5, 0.01, "dates untouched")
-    equals(panel_number(page, "offset-all-signatures"), 0.0, "global ±20 pt offset untouched")
+    equals(stored_layout(page, mock)["signature_offset_pt"], 0, "global ±20 pt offset untouched")
 
 
 @test("move_together_dates_four_ways")
@@ -240,9 +266,6 @@ def _(page, mock: MockApi):
     equals(set(xs), ids, "every slot got a dx")
     truthy(all(v == 0.5 for v in ys.values()), f"dy 0.5 everywhere, got {ys}")
     truthy(all(v == 2 for v in xs.values()), f"dx 2 everywhere, got {xs}")
-    # the per-slot rows show the same numbers
-    equals(panel_number(page, "offset-slot-date_2"), 0.5, "date_2 row dy")
-    equals(panel_number(page, "offset-slot-x-sig_1"), 2.0, "sig_1 row dx")
 
 
 # --------------------------------------------------------------------------
@@ -258,15 +281,10 @@ def _(page, mock: MockApi):
     xs, _ = offsets(page, mock)
     equals(xs.get("sig_1"), -72, "sig_1 stops at x = 0 (bbox.x 72)")
     equals(xs.get("sig_2"), -2, "sig_2 keeps going")
-    truthy(left.is_enabled(), "◀ stays on while one signature can still move")
-    for _ in range(40):
-        if left.is_disabled():
-            break
+    for _ in range(35):
         left.click(modifiers=["Shift"])
     xs, _ = offsets(page, mock)
     equals(xs, {"sig_1": -72, "sig_2": -72}, "both on the left edge")
-    truthy(left.is_disabled(), "◀ is off once no signature can move left")
-    truthy(together(page, "Signatures", "right").is_enabled(), "▶ still on")
     approx(by_field(snapshot(page)["slots"], "sig_1")["leftPt"], 0.0, 0.01, "box left = 0")
     equals(page.locator('[data-testid="clamp-note"]').count(), 0, "nothing had to be pulled back")
 
@@ -294,13 +312,10 @@ def _(page, mock: MockApi):
     _, ys = offsets(page, mock)
     equals(ys.get("sig_a"), -12, "page 1: line 780 stops at 792 (-12)")
     equals(ys.get("sig_b"), -14, "page 2 (817 pt) keeps going")
-    for _ in range(3):
-        if down.is_disabled():
-            break
+    for _ in range(2):
         down.click(modifiers=["Shift"])
     _, ys = offsets(page, mock)
     equals(ys.get("sig_b"), -17, "page 2: line 800 stops at 817 (-17)")
-    truthy(down.is_disabled(), "▼ off once both are on their bottom edge")
     slots = snapshot(page)["slots"]
     approx(by_field(slots, "sig_a")["bottomPt"], 792.0, 0.01, "page 1 box bottom = 792")
     approx(by_field(slots, "sig_b")["bottomPt"], 817.0, 0.01, "page 2 box bottom = 817")
