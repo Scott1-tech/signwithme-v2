@@ -321,7 +321,7 @@ def _(page, mock: MockApi) -> None:
     truthy(finalize.is_disabled(), "off while the dates are empty")
     text = page.locator('[data-testid="finalize-readiness"]').inner_text()
     contains(text, "2 dates", "it counts them")
-    contains(text, "Choose the date for 2 date fields", "and says to choose the date")
+    contains(text, "choose each required date", "and says to choose the date")
     equals("finalize" in mock.bodies, False, "nothing was sent")
     clean(mock)
 

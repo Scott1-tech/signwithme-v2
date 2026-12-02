@@ -101,7 +101,7 @@ def _(page, mock: MockApi) -> None:
     page.locator('[data-testid="toolgroup-whiteout-toggle"]').click()
     listing = page.locator('[data-testid="toolgroup-whiteout-menu"]')
     listing.wait_for(state="visible")
-    contains(page.locator('[data-testid="tool-redact"]').get_attribute("aria-label") or "", "permanently removes",
+    contains(page.locator('[data-testid="tool-redact"]').get_attribute("aria-label") or "", "removed from the PDF itself",
              "Redact: permanently removes")
     contains(page.locator('[data-testid="tool-whiteout"]').get_attribute("aria-label") or "", "only hides",
              "Whiteout: only hides")
