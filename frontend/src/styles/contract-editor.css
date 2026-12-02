@@ -106,3 +106,18 @@
   :is(.edit-inspector, .tb-float) .tb-font__menu { max-width: min(260px, 80vw); }
   .workspace .ws-toolbar--mobile[data-basics='true'] .ws-toolbar__tools { min-width: 0; }
 }
+
+/* Sejda: a selected object's (annotation, shape, image, signature) toolbar floats over it, like text. */
+.ws-object-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid #ccdad4;
+  border-radius: 8px;
+  background: #f5faf7;
+  box-shadow: 0 8px 24px rgb(17 36 30 / 18%);
+  font-family: var(--font-sans);
+  white-space: nowrap;
+}
+.ws-object-toolbar .ws-props { flex-wrap: nowrap; border: 0; padding: 0; background: transparent; }

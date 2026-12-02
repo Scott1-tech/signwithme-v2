@@ -1,3 +1,4 @@
+import { FloatAbove } from '../text/FloatAbove';
 import {
   Fragment,
   type ReactNode,
@@ -194,8 +195,11 @@ export function FloatingToolbar({
   menuExtras,
   onlyGroups,
 }: Props) {
-  const [allTools, setAllTools] = useState(false);
-  const basics = simpleEditing && !allTools;
+  // Sejda: ONE row with every tool (drop-downs for the families) -- no
+  // «All tools / Fewer tools» switch. On the Edit page the formatting groups
+  // stay out of the row while nothing is selected: the selected text's own
+  // toolbar floats over it.
+  const basics = simpleEditing;
   const panelRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLSpanElement>(null);
@@ -208,11 +212,19 @@ export function FloatingToolbar({
   /** The property groups that apply right now (W4: `stroke` / `fill` come and go). */
   const groups = useMemo(() => {
     const all = propertyGroupsFor(properties.kind, Boolean(properties.editor));
-    if (basics && (toolId === 'edit-text' || (toolId === 'select' && !properties.hasSelection))) {
+    // Sejda: a selected object's formatting floats over it (`floatGroups`), never in the row.
+    if (basics && (toolId === 'edit-text' || toolId === 'select' || properties.hasSelection)) {
       return all.filter((id) => id === 'history');
     }
     return onlyGroups ? all.filter((id) => onlyGroups.includes(id)) : all;
   }, [properties.kind, properties.editor, properties.hasSelection, onlyGroups, basics, toolId]);
+  /** The selected object's own toolbar, floating above it (Edit page). */
+  const floatGroups = useMemo(() => {
+    if (!basics || !properties.hasSelection) return [];
+    return propertyGroupsFor(properties.kind, Boolean(properties.editor)).filter(
+      (id) => id !== 'history' && (!onlyGroups || onlyGroups.includes(id)),
+    );
+  }, [basics, properties.hasSelection, properties.kind, properties.editor, onlyGroups]);
   const floating = useFloatingPanel(stageRef, panelRef);
   const { placement, dragPosition, narrow, stageSize } = floating;
 
@@ -405,13 +417,6 @@ export function FloatingToolbar({
 
   /** The row: plain tools, and ONE item per drop-down, at its first member's place. */
   const rowItems = useMemo<RowItem[]>(() => {
-    if (basics) {
-      const ids = new Set<ToolId>(['edit-text', 'textbox', 'select', toolId]);
-      return Array.from(ids).flatMap((id) => {
-        const tool = tools.find((entry) => entry.id === id);
-        return tool ? [{ type: 'tool' as const, tool }] : [];
-      });
-    }
     const items: RowItem[] = [];
     // F2: «Whiteout ▾ Redact» -- without Redact (no editor) Whiteout stays F1a's plain button.
     const members = new Map<ToolMenu, number>();
@@ -430,7 +435,7 @@ export function FloatingToolbar({
       else items.push({ type: 'menu', menu: tool.menu, tools: [tool] });
     });
     return items;
-  }, [tools, basics, toolId]);
+  }, [tools]);
 
   /** The member each drop-down shows (and its main half arms): the one used last. */
   const [lastInMenu, setLastInMenu] = useState<Partial<Record<ToolMenu, ToolId>>>({});
@@ -541,9 +546,9 @@ export function FloatingToolbar({
   const stopOf = useCallback(
     (id: ToolId): string => {
       const menu = tools.find((tool) => tool.id === id)?.menu;
-      return menu && !collapsed && !basics ? menuKey(menu) : id;
+      return menu && !collapsed ? menuKey(menu) : id;
     },
-    [tools, collapsed, basics],
+    [tools, collapsed],
   );
 
   const shownItems: RowItem[] = collapsed
@@ -961,12 +966,6 @@ export function FloatingToolbar({
           })}
         </div>
 
-        {simpleEditing && !collapsed && (
-          <button type="button" className="editor__button edit-tool-switch"
-            aria-expanded={allTools} onClick={() => { setOpenMenu(null); setAllTools(!allTools); }}>
-            {allTools ? 'Fewer tools' : 'All tools'}
-          </button>
-        )}
         {/* F1a: «… | Shapes ▼ | Undo | Redo» -- in a wide row they follow the
             tools and never go under «More ▾»; elsewhere they are the pop-over's
             `history` group, as before. */}
@@ -1032,6 +1031,14 @@ export function FloatingToolbar({
 
       {shownGroups.length > 0 && (
         <PropertiesBar groups={shownGroups} {...properties} />
+      )}
+
+      {floatGroups.length > 0 && (
+        <FloatAbove anchor=".swm-ann.is-selected, .swm-ann[data-selected='true']" testId="object-toolbar-float">
+          <div className="ws-object-toolbar" role="toolbar" aria-label="Selected object" data-testid="object-toolbar">
+            <PropertiesBar groups={floatGroups} {...properties} />
+          </div>
+        </FloatAbove>
       )}
 
       {overflowGroups.length > 0 && (
