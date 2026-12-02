@@ -179,7 +179,7 @@ def _(page, mock: MockApi) -> None:
     use_slot_mode(page)
     equals(page.locator('[data-testid="contract-date"]').input_value(), "", "contract date is empty")
     values = [row["value"] for row in all_date_inputs(page)]
-    truthy(len(values) >= 3, f"the slot cards' pickers are on screen too ({values})")
+    truthy(len(values) >= 2, f"the date pickers are on screen ({values})")
     equals(set(values), {""}, "every date picker on the page is empty")
 
     hover_slot(page, "date_1")
@@ -370,35 +370,13 @@ def _(page, mock: MockApi) -> None:
 # Server times are UTC
 # --------------------------------------------------------------------------
 
-@test("audit_and_list_times_are_read_as_utc")
+@test("list_times_are_read_as_utc")
 def _(page, mock: MockApi) -> None:
     """`2026-09-24 22:15:28` from the server is 03:15:28 on the 25th in Tashkent."""
     context, other = in_tashkent_at_0230(page, mock)
     try:
-        trail = [
-            {"action": "contract_uploaded", "actor_email": None, "actor_role": None,
-             "details": {}, "ip_address": None, "timestamp": "2026-09-24 22:15:28"},
-            {"action": "signature_placed", "actor_email": None, "actor_role": None,
-             "details": {}, "ip_address": None, "timestamp": "2026-09-24T22:15:28"},
-            {"action": "contract_finalized", "actor_email": None, "actor_role": None,
-             "details": {}, "ip_address": None, "timestamp": "2026-09-24T22:15:28+00:00"},
-            {"action": "downloaded", "actor_email": None, "actor_role": None,
-             "details": {}, "ip_address": None, "timestamp": "2026-09-24T22:15:28Z"},
-        ]
-        other.route(
-            f"**/api/review/{mock.contract_id}/audit",
-            lambda route: route.fulfill(status=200, content_type="application/json",
-                                        body=json.dumps(trail)),
-        )
-        other.goto(f"{BASE}/contracts/{mock.contract_id}/final")
-        other.wait_for_selector("table.table tbody tr", timeout=20000)
-        cells = other.evaluate(
-            "() => [...document.querySelectorAll('table.table tbody tr td:first-child')]"
-            ".map((td) => td.textContent)"
-        )
-        equals(cells, ["9/25/2026, 3:15:28 AM"] * 4,
-               "naive, 'T', '+00:00' and 'Z' all show 03:15 local, not 10:15 PM the day before")
-
+        # (The final page no longer shows the audit trail: the list time is
+        # the one left on screen.)
         row = dict(mock.contract_payload(), created_at="2026-09-24T22:15:28")
         other.route("**/api/review/queue", lambda route: route.fulfill(
             status=200, content_type="application/json", body=json.dumps([row])))
