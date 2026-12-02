@@ -44,6 +44,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _harness import (  # noqa: E402
+    nudge,
     BASE,
     MockApi,
     Registry,
@@ -663,6 +664,7 @@ def _(page, mock: MockApi) -> None:
 @test("a_disabled_tool_says_why_without_a_second_row")
 def _(page, mock: MockApi) -> None:
     mock.review_status = "pending"
+    mock.can_sign = False  # an un-approved contract is blocked only when something needs an exception
     mock.status = "analyzed"
     open_review(page, mock)
     wait_ready(page)
@@ -822,12 +824,12 @@ def _(page, mock: MockApi) -> None:
 @test("the_layout_panel_controls_are_steps_and_a_slider_is_one")
 def _(page, mock: MockApi) -> None:
     open_sign(page, mock, expect_images=2)
-    slot_stepper(page, "sig_2", "up").click()
-    equals(depth(page, "undo"), 1, "a stepper press is a step")
+    nudge(page, "up", "Signatures")
+    equals(depth(page, "undo"), 1, "a nudge is a step")
     equals(layout_now(page, mock)["slot_offsets_pt"].get("sig_2"), 0.5, "up 0.5 pt")
 
-    page.get_by_role("button", name="Everything together: move right").click()
-    equals(depth(page, "undo"), 2, "«Move together» is a step")
+    nudge(page, "right", "All")
+    equals(depth(page, "undo"), 2, "a nudge of every mark is ONE step")
 
     slider = page.get_by_label("Signature size")
     slider.focus()
@@ -851,7 +853,7 @@ def _(page, mock: MockApi) -> None:
     page.keyboard.press("Control+z")
     page.wait_for_timeout(150)
     layout = layout_now(page, mock)
-    equals(layout["slot_offsets_pt"].get("sig_2", 0), 0, "and the stepper press, last of all")
+    equals(layout["slot_offsets_pt"].get("sig_2", 0), 0, "and the first nudge, last of all")
     equals(depth(page, "undo"), 0, "back to the start")
     clean(mock)
 
@@ -874,7 +876,7 @@ def _(page, mock: MockApi) -> None:
            "Ctrl+Z does not push the slot back off the page")
 
     # A user step after the clamp undoes to the CLAMPED layout, never past it.
-    slot_stepper(page, "date_1", "left").click()
+    nudge(page, "left", "Dates")
     equals(depth(page, "undo"), 1, "the user's own step")
     page.keyboard.press("Control+z")
     page.wait_for_timeout(200)
@@ -886,7 +888,7 @@ def _(page, mock: MockApi) -> None:
 @test("a_server_write_never_enters_the_history")
 def _(page, mock: MockApi) -> None:
     """Slot drag (a step) → free signature (not a step) → Ctrl+Z undoes the drag only."""
-    open_edit(page, mock)
+    open_sign(page, mock, expect_images=0)
     drag_slot(page, "sig_2", 40, 0)
     equals(depth(page, "undo"), 1, "the drag is a step")
 
@@ -938,6 +940,7 @@ def _(page, mock: MockApi) -> None:
         {"id": "m2", "kind": "check", "page": 2, "x_pt": 100, "y_pt": 300, "size_pt": 16},
     ])
     open_edit(page, mock, seed)
+    arm_tool(page, "select")  # the Edit page opens with Text armed
     page.wait_for_selector('[data-testid="ann-m1"]', timeout=15000)
     page.locator('[data-testid="ann-m1"]').click()
     page.wait_for_timeout(200)

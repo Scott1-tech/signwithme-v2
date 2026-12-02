@@ -895,6 +895,7 @@ def _(page, mock: MockApi) -> None:
 @test("the_image_tool_is_off_on_an_unapproved_contract_drawing_is_not")
 def _(page, mock: MockApi) -> None:
     mock.review_status = "pending"
+    mock.can_sign = False  # an un-approved contract is blocked only when something needs an exception
     mock.status = "analyzed"
     open_doc(page, mock, panel="review")
     image = page.locator('[data-testid="tool-image"]')

@@ -1349,3 +1349,15 @@ def ensure_target_is_up() -> None:
             file=sys.stderr,
         )
         raise SystemExit(2)
+
+
+def nudge(page, direction: str, target: str = "All", step: str = "0.5 pt") -> None:
+    """One press of the Placement panel's nudge pad (Signatures / Dates / All)."""
+    panel = page.locator('[data-testid="layout-panel"]')
+    if not panel.is_visible():
+        page.get_by_role("button", name="Placement").first.click()
+        panel.wait_for(state="visible", timeout=10000)
+    panel.get_by_role("radio", name=target, exact=True).click()
+    panel.get_by_role("radio", name=step, exact=True).click()
+    panel.get_by_role("button", name=f"Nudge {direction}").click()
+    page.wait_for_timeout(100)

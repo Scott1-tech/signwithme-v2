@@ -628,6 +628,7 @@ def _(page, mock: MockApi) -> None:
 @test("finalize_in_the_top_bar_keeps_the_signing_gate")
 def _(page, mock: MockApi) -> None:
     mock.review_status = "pending"
+    mock.can_sign = False  # an un-approved contract is blocked only when something needs an exception
     mock.status = "analyzed"
     open_doc(page, mock, panel="sign")
     finalize = page.locator('[data-testid="editor-finalize"]')
