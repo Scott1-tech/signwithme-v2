@@ -1,17 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { editorFontCss } from '../../lib/editorFonts';
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { unrotateVector, type Quarter } from '../../lib/viewport';
-import { lineTopFor, type BoxPt } from './textOps';
+import { liveFaceOf, livePartsOf, liveTop, partCss, type PageFonts } from './liveStyle';
+import type { BoxPt, StyleOverride } from './textOps';
 import type { EditableBlock, TextStyle } from './useServerTextModel';
 
 /**
  * F1b: the editor on one block of the PDF's own text (EDITOR-V2-PLAN §7).
  *
  * A plain-text `contenteditable` laid exactly over the block: same left
- * edge, first baseline on the PDF's first baseline, set in the face the
- * SERVER will print it in (the Liberation substitute of the span's font, via
- * `@font-face` -- `lib/fonts.ts`), so what is typed is where and how it will
- * be printed. What it is NOT: a box painted over the page. Under it the page
+ * edge, first baseline on the PDF's first baseline, set in the fonts the
+ * SERVER will print it in (the PDF's own, else the bundled look-alike; see
+ * `liveStyle`), a bold label still bold beside its value -- so what is typed
+ * is where and how it will be printed. What it is NOT: a box painted over the page. Under it the page
  * is the server's preview WITHOUT this block (`…/preview?hide=<block>`), and
  * until that preview is painted a mask of the paper's own colour stands in.
  *
@@ -37,6 +37,9 @@ interface Props {
   /** Selected when it opens ([start, end) in `initialText`). */
   initialSelection: [number, number];
   style: TextStyle;
+  /** What the toolbar changed (null: the line looks as it was). */
+  override: StyleOverride | null;
+  fonts: PageFonts;
   box: BoxPt;
   /** The box was not set by hand: the frame hugs the text and grows up to `box.w`. */
   hug?: boolean;
@@ -85,6 +88,8 @@ export function TextBlockEditor({
   initialText,
   initialSelection,
   style,
+  override,
+  fonts,
   box,
   hug = false,
   moving,
@@ -108,30 +113,49 @@ export function TextBlockEditor({
   const px = (value: number) => value * scale;
   const lineHeight = block.rowGap ?? 1.2 * style.size;
   const baseline = block.firstBaseline + (box.y - block.bbox.y);
-  const top = lineTopFor(baseline, style.family, style.size, lineHeight);
+  // The line itself: the style its first character has.
+  const face = liveFaceOf(block, Math.max(0, block.charStyle[0] ?? 0), override, fonts);
+  const top = liveTop(face, baseline, lineHeight, scale);
 
   // The text is set ONCE: re-rendering it from props would throw the caret away.
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    element.textContent = initialText;
+    element.replaceChildren(
+      ...livePartsOf(block, initialText).map((part) => {
+        const span = document.createElement('span');
+        span.dataset.style = String(part.style);
+        span.textContent = part.text;
+        return span;
+      }),
+    );
     element.focus({ preventScroll: true });
-    const node = element.firstChild;
     const selection = window.getSelection();
     if (!selection) return;
     const range = document.createRange();
-    if (node && node.nodeType === Node.TEXT_NODE) {
-      const length = (node.textContent ?? '').length;
-      range.setStart(node, Math.min(initialSelection[0], length));
-      range.setEnd(node, Math.min(initialSelection[1], length));
-    } else {
-      range.selectNodeContents(element);
-      range.collapse(false);
-    }
+    const place = (offset: number, set: (node: Node, at: number) => void) => {
+      let left = offset;
+      for (const span of element.childNodes) {
+        const length = span.textContent?.length ?? 0;
+        if (left <= length && span.firstChild) return set(span.firstChild, left);
+        left -= length;
+      }
+      return set(element, element.childNodes.length);
+    };
+    place(initialSelection[0], (node, at) => range.setStart(node, at));
+    place(initialSelection[1], (node, at) => range.setEnd(node, at));
     selection.removeAllRanges();
     selection.addRange(range);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- on open only
   }, []);
+
+  // Each part in its own style, kept up with the toolbar and the zoom.
+  useLayoutEffect(() => {
+    ref.current?.querySelectorAll<HTMLElement>('[data-style]').forEach((span) => {
+      const { lineHeight: line, fontSize, ...css } = partCss(liveFaceOf(block, Number(span.dataset.style), override, fonts), scale);
+      Object.assign(span.style, { ...css, fontSize: `${fontSize}px`, lineHeight: String(line), fontSynthesis: css.fontSynthesis ?? '' });
+    });
+  }, [block, override, fonts, scale]);
 
   const read = () => readEditable(ref.current);
 
@@ -208,32 +232,10 @@ export function TextBlockEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, the starting text
   }, []);
 
-  // Reuse the PDF's own loaded FontFace (registered by pdf.js) when the user
-  // hasn't switched away from the block's original family, avoiding font jump.
-  const liveFont = useMemo(() => {
-    const fallback = editorFontCss(style.family);
-    const sameStyle =
-      style.family === block.style.family &&
-      style.bold === block.style.bold &&
-      style.italic === block.style.italic;
-    if (!sameStyle || !block.originalFont || typeof document === 'undefined' || !document.fonts) {
-      return { family: fallback, embedded: false };
-    }
-    const stripped = block.originalFont.replace(/^[A-Z]{6}\+/, '').toLowerCase();
-    for (const face of document.fonts) {
-      if (face.status !== 'loaded') continue;
-      const clean = face.family.replace(/^["']|["']$/g, '');
-      if (clean.toLowerCase() === stripped || clean.toLowerCase().includes(stripped)) {
-        return { family: `"${clean}", ${fallback}`, embedded: true };
-      }
-    }
-    return { family: fallback, embedded: false };
-  }, [block.originalFont, block.style.bold, block.style.family, block.style.italic, style.bold, style.family, style.italic]);
-
   const frame: CSSProperties = hug
     ? {
         left: px(box.x),
-        top: px(top),
+        top,
         width: 'max-content',
         minWidth: px(Math.min(block.bbox.w, box.w)),
         maxWidth: px(box.w),
@@ -241,7 +243,7 @@ export function TextBlockEditor({
       }
     : {
         left: px(box.x),
-        top: px(top),
+        top,
         width: px(box.w),
         minHeight: px(Math.max(lineHeight, box.h)),
       };
@@ -263,6 +265,7 @@ export function TextBlockEditor({
         data-testid="text-block-editor"
         data-block-id={block.id}
         data-family={style.family}
+        data-own-font={face.own ? 'true' : undefined}
         data-size={style.size}
         data-bold={style.bold ? 'true' : 'false'}
         data-italic={style.italic ? 'true' : 'false'}
@@ -277,11 +280,8 @@ export function TextBlockEditor({
         suppressContentEditableWarning
         spellCheck={false}
         style={{
-          fontFamily: liveFont.family,
-          fontWeight: style.bold ? 700 : 400,
-          fontStyle: style.italic ? 'italic' : 'normal',
-          fontSynthesis: liveFont.embedded ? 'none' : undefined,
-          fontSize: px(style.size),
+          ...face.css,
+          fontSize: px(face.style.size),
           lineHeight: `${px(lineHeight)}px`,
           color: style.color,
           fontKerning: 'none',

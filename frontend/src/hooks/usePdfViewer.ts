@@ -5,6 +5,7 @@ import {
   buildRuns,
   faceFromName,
   familyOf,
+  fontKey,
   runGeometry,
   type FontFaceInfo,
   type RunFontFamily,
@@ -246,6 +247,8 @@ export interface PdfViewerState {
    * geometry the search uses.
    */
   renderTextLayer: (pageNumber: number, container: HTMLDivElement) => TextLayerTask;
+  /** The page's own fonts as CSS families: `fontKey(name)` -> family. */
+  pageFontFamilies: (pageNumber: number) => Promise<Map<string, string>>;
   /** The current page's own `/Rotate`, in degrees. No consumer yet. */
   rotation: number;
   /**
@@ -796,6 +799,36 @@ export function usePdfViewer(source: ArrayBuffer | null): PdfViewerState {
       return faces;
     },
     [],
+  );
+
+  /**
+   * The PDF's own fonts of a page as CSS families: `fontKey(name)` -> the family
+   * pdf.js registered it under (`g_d0_f3`), so a line being edited is shown in
+   * the face it is printed in. Empty until the page is painted, or when a font
+   * could not be loaded.
+   */
+  const pageFontFamilies = useCallback(
+    async (pageNumber: number): Promise<Map<string, string>> => {
+      const found = new Map<string, string>();
+      const doc = documentRef.current;
+      if (!doc || pageNumber < 1 || pageNumber > doc.numPages) return found;
+      try {
+        const page = await doc.getPage(pageNumber);
+        const raw = await getRawText(doc, page, pageNumber);
+        if (!raw || documentRef.current !== doc) return found;
+        const ids = [...new Set(raw.items.flatMap((item) => ('str' in item && item.str ? [(item as TextItemLike).fontName] : [])))];
+        const faces = await readFaces(page, ids);
+        const loaded = new Set([...document.fonts].map((face) => face.family.replace(/^["']|["']$/g, '')));
+        ids.forEach((id) => {
+          const key = fontKey(faces.get(id)?.name);
+          if (key && loaded.has(id) && !found.has(key)) found.set(key, id);
+        });
+      } catch {
+        /* the bundled look-alike is shown instead */
+      }
+      return found;
+    },
+    [getRawText, readFaces],
   );
 
   const renderTextLayer = useCallback(
@@ -1539,6 +1572,7 @@ export function usePdfViewer(source: ArrayBuffer | null): PdfViewerState {
       getPageText,
       windowPages,
       renderTextLayer,
+      pageFontFamilies,
       rotation,
       frameOf,
       rotationOf,
@@ -1574,6 +1608,7 @@ export function usePdfViewer(source: ArrayBuffer | null): PdfViewerState {
       getPageText,
       windowPages,
       renderTextLayer,
+      pageFontFamilies,
       rotation,
       frameOf,
       rotationOf,

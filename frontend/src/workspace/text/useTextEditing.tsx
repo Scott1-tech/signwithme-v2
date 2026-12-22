@@ -27,6 +27,7 @@ import { TextBlockEditor, type EditorHandle } from './TextBlockEditor';
 import { TextBlockLayer, type OverflowNotice, type PendingEdit } from './TextBlockLayer';
 import { TextFloatingToolbar } from './TextFloatingToolbar';
 import { FloatAbove } from './FloatAbove';
+import { NO_FONTS, type PageFonts } from './liveStyle';
 import {
   autoBoxFor,
   editOf,
@@ -174,6 +175,15 @@ export function useTextEditing({
     setOpenState(next);
   }, []);
   const [liveText, setLiveText] = useState('');
+  /** The PDF's own fonts of the pages edited so far (this version of the file). */
+  const [fontsByPage, setFontsByPage] = useState<ReadonlyMap<number, PageFonts>>(new Map());
+  const { pageFontFamilies } = viewer;
+  useEffect(() => setFontsByPage(new Map()), [fileHash]);
+  const loadFonts = useCallback((page: number) => {
+    void pageFontFamilies(page).then((fonts) => {
+      if (fonts.size) setFontsByPage((current) => new Map(current).set(page, fonts));
+    });
+  }, [pageFontFamilies]);
   const handleRef = useRef<EditorHandle | null>(null);
   /** A text being dragged by itself (Sejda): its box when the drag started. */
   const dragRef = useRef<{ blockId: string; start: BoxPt } | null>(null);
@@ -463,6 +473,7 @@ export function useTextEditing({
       tokenRef.current += 1;
       const token = tokenRef.current;
       setLiveText(text);
+      loadFonts(page);
       setOpen({
         token,
         page,
@@ -500,7 +511,7 @@ export function useTextEditing({
           /* the mask stays: the editor still works over it */
         });
     },
-    [commitOpen, contractId, flatSizeOf, session, setOpen, viewer],
+    [commitOpen, contractId, flatSizeOf, loadFonts, session, setOpen, viewer],
   );
 
   // A press anywhere outside the editor and its toolbar is «done».
@@ -724,6 +735,8 @@ export function useTextEditing({
               initialText={current.initialText}
               initialSelection={current.selection}
               style={style}
+              override={current.override}
+              fonts={fontsByPage.get(page) ?? NO_FONTS}
               box={box}
               hug={isAuto(current)}
               moving={current.moving}
@@ -790,6 +803,7 @@ export function useTextEditing({
           movedTo={movedOf(pageOps)}
           openBlockId={current?.block.id ?? null}
           pending={pending}
+          fonts={fontsByPage.get(page)}
           overflow={overflow}
           openMask={openMask}
           onOpen={(block, point, clicks) => {
@@ -849,7 +863,7 @@ export function useTextEditing({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `installedVersion` says the overrides moved
     [
       boxFor, changeStyle, commitOpen, deleteOpen, digestOf, duplicateOpen, editing, fitCheck, fitOp, inspector, isAuto, liveText,
-      models.errors, models.models, requestModel, open, openBlock, opsByPage, overflowByOp, flatSizeOf, frameOf, setNote, setOpen,
+      fontsByPage, models.errors, models.models, requestModel, open, openBlock, opsByPage, overflowByOp, flatSizeOf, frameOf, setNote, setOpen,
       styleOf, uidOf, viewer.scale, installedVersion, session,
     ],
   );

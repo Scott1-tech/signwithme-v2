@@ -1,8 +1,8 @@
 import { memo, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { FitMode } from '../../api/document';
-import { editorFontCss } from '../../lib/editorFonts';
 import { clientToLayerPt, frameLayerStyle, unrotateVector, UNROTATED, type PageFrame } from '../../lib/viewport';
-import { lineTopFor, type BoxPt, type EditResult } from './textOps';
+import { liveFaceOf, livePartsOf, liveTop, partCss, NO_FONTS, type PageFonts } from './liveStyle';
+import type { BoxPt, EditResult } from './textOps';
 import { reasonText, type EditableBlock, type PageTextModel } from './useServerTextModel';
 
 /**
@@ -60,6 +60,8 @@ interface Props {
   movedTo?: ReadonlyMap<string, { x: number; y: number }>;
   openBlockId: string | null;
   pending: readonly PendingEdit[];
+  /** The page's own fonts, as the browser knows them. */
+  fonts?: PageFonts;
   overflow: readonly OverflowNotice[];
   /** The editor's own mask (until the page's preview without the block is painted). */
   openMask: { box: BoxPt; color: string } | null;
@@ -139,6 +141,7 @@ export const TextBlockLayer = memo(function TextBlockLayer({
   movedTo,
   openBlockId,
   pending,
+  fonts = NO_FONTS,
   overflow,
   openMask,
   onOpen,
@@ -212,9 +215,9 @@ export const TextBlockLayer = memo(function TextBlockLayer({
       )}
       {pending.map(({ block, edit, mask }) => {
         const box = edit.box ?? block.bbox;
-        const style = { ...block.style, ...(edit.override ?? {}) };
-        const lineHeight = block.rowGap ?? 1.2 * style.size;
-        const top = lineTopFor(block.firstBaseline + (box.y - block.bbox.y), style.family, style.size, lineHeight);
+        const face = liveFaceOf(block, Math.max(0, block.charStyle[0] ?? 0), edit.override, fonts);
+        const lineHeight = block.rowGap ?? 1.2 * face.style.size;
+        const top = liveTop(face, block.firstBaseline + (box.y - block.bbox.y), lineHeight, scale);
         return (
           <div key={`pending-${block.id}`} className="tb-pending" data-testid="text-block-pending" data-block-id={block.id}>
             <div
@@ -227,17 +230,17 @@ export const TextBlockLayer = memo(function TextBlockLayer({
                 className="tb-pending__text"
                 style={{
                   left: px(box.x),
-                  top: px(top),
+                  top,
                   minWidth: px(box.w),
-                  fontFamily: editorFontCss(style.family),
-                  fontWeight: style.bold ? 700 : 400,
-                  fontStyle: style.italic ? 'italic' : 'normal',
-                  fontSize: px(style.size),
+                  ...face.css,
+                  fontSize: px(face.style.size),
                   lineHeight: `${px(lineHeight)}px`,
-                  color: style.color,
+                  color: face.style.color,
                 }}
               >
-                {edit.text}
+                {livePartsOf(block, edit.text).map((part, index) => (
+                  <span key={index} style={partCss(liveFaceOf(block, part.style, edit.override, fonts), scale)}>{part.text}</span>
+                ))}
               </div>
             )}
           </div>

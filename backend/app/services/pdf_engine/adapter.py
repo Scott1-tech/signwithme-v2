@@ -320,7 +320,7 @@ class Doc:
             for entry in page.get_fonts(full=True):
                 # (xref, ext, type, basefont, name, encoding, referencer)
                 base = str(entry[3])
-                font_entries.setdefault(_strip_subset(base), {})[int(entry[0])] = (
+                font_entries.setdefault(_name_key(_strip_subset(base)), {})[int(entry[0])] = (
                     str(entry[2]), _strip_subset(base) != base)
                 font_types[_strip_subset(entry[3])] = str(entry[2])
             crop = page.cropbox
@@ -421,7 +421,7 @@ class Doc:
                         entry["chars"].update(ch.c for ch in span.chars if ch.c not in IGNORABLE)
         out: dict[str, list] = {}
         for name, entry in seen.items():
-            found = entries.get(name, {})
+            found = entries.get(_name_key(name), {})
             # Two subsets of one name: which of them drew what is not known.
             chars = "".join(sorted(entry["chars"])) if len(found) == 1 else ""
             fonts = [native_fonts.load(self._doc, xref, name, kind, chars, entry["metrics"],
@@ -654,7 +654,9 @@ class Doc:
                         n += 1
                         alias = f"{base}n{n}"
                     if path.startswith(native_fonts.PREFIX):
-                        self._alias_native(page, alias, native_fonts.get(path))
+                        # A stand-in while drawing; the entry is pointed at the
+                        # document's font below, once everything is written.
+                        page.insert_font(fontname=alias, fontfile=str(EMBEDDED_FONT_FILES["LiberationSans"]))
                     elif path.startswith(ORIGINAL_PREFIX):
                         font_buf = self._local_original_fonts.get(path) or _ORIGINAL_FONTS.get(path)
                         if font_buf is None:
@@ -678,27 +680,28 @@ class Doc:
                     after = page.get_contents()
                     if after and after[-1] not in before:
                         snippets[number] = int(after[-1])
+            for path, alias in aliases.items():
+                if path.startswith(native_fonts.PREFIX):
+                    self._alias_native(page, alias, native_fonts.get(path))
             if snippets:
                 self._splice(index, fragments, units, anchor_ops, snippets)
 
     # -- the document's own fonts (`native_fonts`) ------------------------------------
 
     def _alias_native(self, page, alias: str, font: "native_fonts.NativeFont") -> None:
-        """`alias` in the page's font resources = the font object that is
-        already in the file. PyMuPDF makes the entry (it knows where: inherited
-        or shared resource dictionaries), then it is pointed at the font."""
-        page.insert_font(fontname=alias, fontfile=str(EMBEDDED_FONT_FILES["LiberationSans"]))
-        holder, prefix = page.xref, "Resources"
+        """Point the page's font resource `alias` at the font object that is
+        already in the file, wherever that entry lives: the page's own
+        resources, inherited ones, or a dictionary of its own."""
+        holder = page.xref
         while self._doc.xref_get_key(holder, "Resources")[0] == "null":
             holder = int(self._doc.xref_get_key(holder, "Parent")[1].split()[0])
-        for key in ("", "/Font"):
-            kind, value = self._doc.xref_get_key(holder, prefix + key)
+        path = ""
+        for key in ("Resources", "Font"):
+            path = f"{path}/{key}" if path else key
+            kind, value = self._doc.xref_get_key(holder, path)
             if kind == "xref":
-                holder, prefix = int(value.split()[0]), ""
-            elif key:
-                prefix += key
-        path = f"{prefix}/{alias}" if prefix else alias
-        path = path.lstrip("/")
+                holder, path = int(value.split()[0]), ""
+        path = f"{path}/{alias}" if path else alias
         if self._doc.xref_get_key(holder, path)[0] != "xref":
             raise KeyError(f"No font entry {alias}")
         self._doc.xref_set_key(holder, path, f"{font.xref} 0 R")
@@ -1566,6 +1569,11 @@ class Doc:
                 return out.tobytes(garbage=3, deflate=True)
             finally:
                 out.close()
+
+
+def _name_key(name: str) -> str:
+    """One font, two spellings: the PDF says `Carlito Regular`, the program `Carlito-Regular`."""
+    return "".join(ch for ch in name.lower() if ch.isalnum())
 
 
 def _strip_subset(name: str) -> str:

@@ -214,6 +214,34 @@ def test_edit_after_edit_every_letter_is_there(seed):
         assert "".join(c for c, *_ in row if not c.isspace()) == wanted.replace(" ", ""), "nothing left or doubled"
 
 
+@pytest.mark.parametrize("where", ["inline", "indirect", "inherited"])
+def test_the_font_entry_is_found_and_the_preview_agrees(where):
+    source = with_reportlab([LINE, "Total 2.15 miles."])
+    doc = pymupdf.open(stream=source, filetype="pdf")
+    page = doc[0]
+    kind, value = doc.xref_get_key(page.xref, "Resources/Font")
+    fonts = doc.xref_object(int(value.split()[0]), compressed=True) if kind == "xref" else value
+    if where == "indirect":
+        for body in (fonts, None):
+            xref = doc.get_new_xref()
+            doc.update_object(xref, body or f"<</Font {xref - 1} 0 R>>")
+        doc.xref_set_key(page.xref, "Resources", f"{xref} 0 R")
+    else:
+        holder = page.xref if where == "inline" else int(doc.xref_get_key(page.xref, "Parent")[1].split()[0])
+        doc.xref_set_key(page.xref, "Resources", "null")
+        doc.xref_set_key(holder, "Resources", f"<</Font {fonts}>>")
+    source = doc.tobytes()
+    ops = []
+    original, E.apply_ops = E.apply_ops, lambda pdf, refs, given: ops.extend(given) or original(pdf, refs, given)
+    try:
+        text, result = edit(source, "15 days.", "15 days. within 15 miles")
+    finally:
+        E.apply_ops = original
+    assert_every_letter_has_ink(result.pdf_bytes, text)
+    preview = E.render_page_preview(source, adapter.sha256_hex(source), REFS, PAGE_UID, ops, where, per_line=True)
+    assert_every_letter_has_ink(preview, text)
+
+
 def test_shapes_of_something_else():
     assert native_fonts.shapes(b"OTTO" + b"\0" * 60) is None
     assert native_fonts.shapes(CARLITO.read_bytes())

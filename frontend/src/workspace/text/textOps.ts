@@ -99,12 +99,12 @@ const runStyle = (style: TextStyle): Omit<TextRunStyle, 'text'> => ({
 });
 
 /**
- * The runs of the new text: characters kept from the original (common prefix
+ * The style (index into `block.styles`) of each character of the new text:
+ * characters kept from the original (common prefix
  * and suffix) keep their own style; typed characters take the style of the
- * place they were typed at. A style picked on the toolbar applies to the
- * whole block.
+ * place they were typed at.
  */
-export function buildRuns(block: EditableBlock, text: string, override: StyleOverride | null): TextRunStyle[] {
+export function styleIndexes(block: EditableBlock, text: string): number[] {
   const old = block.text;
   let prefix = 0;
   while (prefix < old.length && prefix < text.length && old[prefix] === text[prefix]) prefix += 1;
@@ -131,10 +131,16 @@ export function buildRuns(block: EditableBlock, text: string, override: StyleOve
     if (index >= text.length - suffix) return styleAtOld(old.length - (text.length - index));
     return middleStyle;
   };
+  return Array.from({ length: text.length }, (_, index) => styleOf(index));
+}
+
+/** The runs of the new text (`styleIndexes`). A style picked on the toolbar applies to the whole block. */
+export function buildRuns(block: EditableBlock, text: string, override: StyleOverride | null): TextRunStyle[] {
+  const styleAt = styleIndexes(block, text);
   const runs: TextRunStyle[] = [];
   let currentKey = '';
   for (let index = 0; index < text.length; index += 1) {
-    const style = withOverride(block.styles[styleOf(index)] ?? block.style, override);
+    const style = withOverride(block.styles[styleAt[index]] ?? block.style, override);
     const shaped = runStyle(style);
     const key = JSON.stringify(shaped);
     if (runs.length && key === currentKey) {

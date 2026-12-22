@@ -80,6 +80,8 @@ export interface EditableBlock {
   /** The style of each character of `text` (index into `styles`; -1 for a row break). */
   charStyle: number[];
   styles: TextStyle[];
+  /** The original font's name of each of `styles`. */
+  styleFonts: string[];
   /** The first span's style: what the editor shows the block in. */
   style: TextStyle;
   /** The original font's NAME (subset prefix stripped), for «Times → Liberation Serif». */
@@ -122,13 +124,15 @@ const styleKey = (style: TextStyle) =>
 export function adaptModel(wire: TextModelOut): PageTextModel {
   const blocks: EditableBlock[] = wire.blocks.map((block) => {
     const styles: TextStyle[] = [];
+    const styleFonts: string[] = [];
     const styleIndex = new Map<string, number>();
-    const indexOf = (style: TextStyle) => {
+    const indexOf = (style: TextStyle, font: string) => {
       const key = styleKey(style);
       let at = styleIndex.get(key);
       if (at === undefined) {
         at = styles.length;
         styles.push(style);
+        styleFonts.push(font);
         styleIndex.set(key, at);
       }
       return at;
@@ -201,7 +205,7 @@ export function adaptModel(wire: TextModelOut): PageTextModel {
           firstStyle = style;
           originalFont = span.font;
         }
-        const at = indexOf(style);
+        const at = indexOf(style, span.font);
         span.chars.forEach(([c, x0, y0, x1, y1]) => {
           // A server before 2026-09-30 sent U+200B & co. (Docusign): never
           // shown, never edited (the current one leaves them out itself).
@@ -235,7 +239,10 @@ export function adaptModel(wire: TextModelOut): PageTextModel {
       bold: false,
       italic: false,
     };
-    if (!styles.length) styles.push(style);
+    if (!styles.length) {
+      styles.push(style);
+      styleFonts.push(originalFont);
+    }
     return {
       id: block.id,
       pageUid: wire.page_uid,
@@ -249,6 +256,7 @@ export function adaptModel(wire: TextModelOut): PageTextModel {
       chars,
       charStyle,
       styles,
+      styleFonts,
       style,
       originalFont,
       firstBaseline: rows[0]?.baseline ?? block.bbox.y_pt + block.bbox.h_pt,
