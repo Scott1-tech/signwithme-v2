@@ -4,7 +4,7 @@ MuPDF groups text in CONTENT-STREAM order: a line ends whenever the next glyph
 does not continue the pen position of the previous one in the stream. Two
 things therefore split one visual line into several raw lines / blocks:
 
-* our own partial edit (`text_edit._partial`) keeps the prefix glyphs in the
+* our own partial edit (`text_edit._line_edit`) keeps the prefix glyphs in the
   original text object and draws the new tail as a NEW text object at the end
   of the stream, on the same baseline -- MuPDF reports `'Carrier: '` and
   `'Premier Trucking Group Inc.'` as two lines in two blocks, and every block

@@ -52,7 +52,7 @@ import re
 from dataclasses import dataclass, field
 from dataclasses import replace as dc_replace
 
-from app.services.pdf_engine import adapter, errors
+from app.services.pdf_engine import adapter, errors, native_fonts
 from app.services.pdf_engine import fonts as engine_fonts
 from app.services.pdf_engine.model import (
     IGNORABLE,
@@ -73,6 +73,8 @@ from app.services.pdf_engine.ops import Run, TextOp
 CORE_X = 0.2
 BAND_TOP = 0.55
 BAND_BOTTOM = 0.15
+# Wider than this (em) between two letters: a gap in the layout, not spacing.
+WIDEST_ADVANCE = 1.6
 MIN_BAND_PT = 0.3
 FIT_TOLERANCE_PT = 1.0
 SHRINK_STEP_PT = 0.5
@@ -339,7 +341,7 @@ def removal_rects(
 class Piece:
     text: str
     run: Run
-    face: str
+    face: str  # font path
     size: float
     width: float
     space: bool
@@ -349,8 +351,48 @@ def _face(run: Run) -> str:
     return engine_fonts.face_for(run.family, run.bold, run.italic)
 
 
-def _measure(run: Run, text: str, size: float) -> float:
-    return adapter.text_length(engine_fonts.font_path(_face(run)), text, size)
+def _substitute(run: Run) -> str:
+    return engine_fonts.font_path(_face(run))
+
+
+class Fonts:
+    """Which font each word of one edit is drawn in: the document's own font
+    where the style is that of the text being edited and the font has every
+    letter of the word, else the bundled face (`fonts`). Word by word: one new
+    letter the document's subset lacks must not change the whole line."""
+
+    def __init__(self, page: PageText | None = None, resolved: "Resolved | None" = None) -> None:
+        self._spans: list[Span] = []
+        self._native = page.native_fonts if page is not None else {}
+        counts: dict[int, int] = {}
+        for span, char in resolved.chars if resolved is not None else []:
+            if not span.synthetic and not char.c.isspace() and self._native.get(span.font):
+                counts[id(span)] = counts.get(id(span), 0) + 1
+                if counts[id(span)] == 1:
+                    self._spans.append(span)
+        self._spans.sort(key=lambda span: -counts[id(span)])
+
+    @property
+    def any_native(self) -> bool:
+        return bool(self._spans)
+
+    def of_span(self, span: Span, text: str) -> str | None:
+        for font in self._native.get(span.font, []):
+            if font.has(text):
+                return font.path
+        return None
+
+    def pick(self, run: Run, word: str) -> str:
+        word = "".join(ch for ch in word if ch not in IGNORABLE)
+        for span in self._spans:
+            if (
+                run.bold == span.bold and run.italic == span.italic
+                and _family_matches(run.family, span.font)
+            ):
+                path = self.of_span(span, word)
+                if path is not None:
+                    return path
+        return _substitute(run)
 
 
 def _split_long(piece: Piece, width: float, scale: float) -> list[Piece]:
@@ -358,18 +400,21 @@ def _split_long(piece: Piece, width: float, scale: float) -> list[Piece]:
     current = ""
     for ch in piece.text:
         trial = current + ch
-        if current and _measure(piece.run, trial, piece.size) > width:
-            parts.append(Piece(current, piece.run, piece.face, piece.size, _measure(piece.run, current, piece.size), False))
+        if current and adapter.text_length(piece.face, trial, piece.size) > width:
+            parts.append(Piece(current, piece.run, piece.face, piece.size,
+                               adapter.text_length(piece.face, current, piece.size), False))
             current = ch
         else:
             current = trial
     if current:
-        parts.append(Piece(current, piece.run, piece.face, piece.size, _measure(piece.run, current, piece.size), False))
+        parts.append(Piece(current, piece.run, piece.face, piece.size,
+                           adapter.text_length(piece.face, current, piece.size), False))
     return parts
 
 
-def layout_lines(runs: tuple[Run, ...], width: float, scale: float) -> list[list[Piece]]:
+def layout_lines(runs: tuple[Run, ...], width: float, scale: float, fonts: Fonts | None = None) -> list[list[Piece]]:
     """Greedy word wrap of styled runs into lines no wider than `width`."""
+    fonts = fonts or Fonts()
     lines: list[list[Piece]] = [[]]
     line_width = 0.0
 
@@ -379,7 +424,6 @@ def layout_lines(runs: tuple[Run, ...], width: float, scale: float) -> list[list
 
     for run in runs:
         size = run.size * scale
-        face = _face(run)
         for match in _TOKEN.finditer(run.text):
             token = match.group(0)
             if token == "\n":
@@ -388,7 +432,8 @@ def layout_lines(runs: tuple[Run, ...], width: float, scale: float) -> list[list
                 line_width = 0.0
                 continue
             space = token.isspace()
-            piece = Piece(token, run, face, size, _measure(run, token, size), space)
+            face = fonts.pick(run, token)
+            piece = Piece(token, run, face, size, adapter.text_length(face, token, size), space)
             if space:
                 if lines[-1]:
                     lines[-1].append(piece)
@@ -420,7 +465,7 @@ def _line_size(line: list[Piece], fallback: float) -> float:
 
 
 def _descender(face: str) -> float:
-    return abs(adapter.font_metrics(engine_fonts.font_path(face))[1])
+    return abs(adapter.font_metrics(face)[1])
 
 
 @dataclass
@@ -440,9 +485,10 @@ def place(
     gap: float | None,
     align: str,
     scale: float,
+    fonts: Fonts | None = None,
 ) -> Layout:
     width = max(box[2] - box[0], 1.0)
-    lines = layout_lines(runs, width, scale)
+    lines = layout_lines(runs, width, scale, fonts)
     fragments: list[dict] = []
     base_size = max(run.size for run in runs) * scale
     baseline = first_baseline
@@ -469,7 +515,7 @@ def place(
                         "x": x,
                         "baseline": baseline,
                         "text": piece.text,
-                        "font_path": engine_fonts.font_path(piece.face),
+                        "font_path": piece.face,
                         "size": piece.size,
                         "color": piece.run.color,
                         "width": piece.width,
@@ -480,7 +526,7 @@ def place(
                     }
                 )
             x += piece.width + (extra_per_space if piece.space else 0.0)
-        face = line[0].face if line else _face(runs[0])
+        face = line[0].face if line else _substitute(runs[0])
         last_bottom = baseline + _descender(face) * size
     limit = box[3] + FIT_TOLERANCE_PT
     fits = last_bottom <= limit
@@ -550,11 +596,19 @@ def visible_runs(op: TextOp) -> TextOp:
     return dc_replace(op, runs=tuple(dc_replace(run, text=strip_ignorable(run.text)) for run in op.runs))
 
 
-def check_glyphs(op: TextOp) -> None:
+def check_glyphs(op: TextOp, fonts: Fonts | None = None) -> None:
+    fonts = fonts or Fonts()
     for run_index, run in enumerate(op.runs):
         face = _face(run)
+        # Words the document's own font draws need nothing from ours (a ☐ or ✔
+        # it already has can stay).
+        ours = {
+            index for match in _TOKEN.finditer(run.text)
+            if fonts.pick(run, match.group(0)).startswith(native_fonts.PREFIX)
+            for index in range(match.start(), match.end())
+        }
         for position, char in enumerate(run.text):
-            if char == "\n" or char in IGNORABLE:
+            if char == "\n" or char in IGNORABLE or position in ours:
                 continue
             reason = engine_fonts.refusal(char, face)
             if reason is not None:
@@ -583,8 +637,16 @@ def _same_style(run: Run, span: Span) -> bool:
     )
 
 
-def _partial(resolved: Resolved, box: Rect) -> tuple[list[tuple[Span, Char]], list[dict]] | None:
-    """Tail rewrite of a single line: (glyphs to remove, fragments) or None."""
+def _line_edit(resolved: Resolved, box: Rect, fonts: Fonts,
+               move: tuple[float, float] | None) -> tuple[list[tuple[Span, Char]], list[dict]] | None:
+    """A one-line edit as (glyphs to remove, fragments to draw), or None when
+    the line has to be laid out anew (it wraps, or shares no style with the
+    original).
+
+    The unchanged beginning stays in its own glyphs. What follows the change
+    has to move over, so it is drawn again -- in its own font, letter by letter
+    at the distances the original line had (kerning, justified spacing). A
+    moved line is the same with nothing kept in place."""
     op = resolved.op
     if len(resolved.lines) != 1 or not op.runs:
         return None
@@ -597,67 +659,143 @@ def _partial(resolved: Resolved, box: Rect) -> tuple[list[tuple[Span, Char]], li
     new = "".join(run.text for run in op.runs)
     if not view or "\n" in new or nfc(old) != old or nfc(new) != new:
         return None
-    first = op.runs[0]
-    style = (first.family, first.size, first.color, first.bold, first.italic)
-    if any((run.family, run.size, run.color, run.bold, run.italic) != style for run in op.runs):
-        return None
+    run_at = [run for run in op.runs for _char in run.text]
+    one_style = len({dc_replace(run, text="") for run in op.runs}) == 1
+    spans = [_glyph_span(pairs, char) for char in view]
+
     prefix = 0
     while prefix < min(len(old), len(new)) and old[prefix] == new[prefix]:
         prefix += 1
-    # A kept prefix never ENDS in a space that only stands for zero-width
+    if one_style:
+        # The kept beginning stays as it is whatever its style; the new text
+        # must match the text it replaces (B1.1: a logical line may join a bold
+        # label and a regular value).
+        at = spans[min(prefix, len(view) - 1)]
+        if at.synthetic and prefix:
+            at = spans[prefix - 1]
+        if not _same_style(op.runs[0], at):
+            return None
+        if prefix == len(old) == len(new) and move is None:
+            return ([], []) if all(_same_style(op.runs[0], span) for span in line.spans if not span.synthetic) else None
+    else:
+        same = 0
+        while same < prefix and (spans[same].synthetic or _same_style(run_at[same], spans[same])):
+            same += 1
+        if same < prefix or not any(_same_style(run, span) for run in op.runs for span in line.spans):
+            return None  # restyled
+        if prefix == len(old) == len(new) and move is None:
+            return [], []
+    if move is not None:
+        prefix = 0
+    # A kept beginning never ENDS in a space that only stands for zero-width
     # glyphs (Docusign's word gap): the new tail then starts with a REAL space
-    # glyph (same 0.25 em advance) and the zero-width glyphs go with the old
-    # tail -- otherwise readers see no word break before the new text.
+    # glyph and the zero-width glyphs go with the old tail -- otherwise
+    # readers see no word break before the new text.
     while 0 < prefix < len(new) and view[prefix - 1].own is None:
         prefix -= 1
-    if prefix == 0:
-        return None
-    # The kept prefix stays in its own glyphs whatever its style; the new tail
-    # must match the style of the text it replaces (B1.1: a logical line may
-    # join a bold label and a regular value, or an original prefix and a tail
-    # an earlier edit drew in the substitute face).
-    anchor = _glyph_span(pairs, view[min(prefix, len(view) - 1)])
-    if anchor.synthetic:
-        anchor = _glyph_span(pairs, view[prefix - 1])
-    if not _same_style(first, anchor):
-        return None
-    style_span = anchor
-    if prefix == len(old) == len(new):
-        return ([], []) if all(_same_style(first, span) for span in line.spans if not span.synthetic) else None
-    tail = new[prefix:]
-    # Kept: the glyphs up to the last kept visible character's own glyph; the
-    # ignorable glyphs after it go with the removed tail.
-    last_kept = view[prefix - 1]
-    cut = last_kept.own + 1 if last_kept.own is not None else last_kept.raw[-1] + 1
-    if cut < len(pairs):
-        x = pairs[cut][1].bbox[0]
+    # A word is one font: when the document's font lacks a letter of the word
+    # the change is in, the whole word is drawn again, not half of it.
+    if 0 < prefix < len(new) and not new[prefix].isspace() and fonts.any_native:
+        begin = prefix
+        while begin > 0 and not new[begin - 1].isspace():
+            begin -= 1
+        end = prefix
+        while end < len(new) and not new[end].isspace():
+            end += 1
+        if begin < prefix and not fonts.pick(run_at[prefix], new[begin:end]).startswith(native_fonts.PREFIX):
+            if all(_same_style(run_at[prefix], spans[i]) for i in range(begin, prefix)):
+                prefix = begin
+    suffix = 0
+    while suffix < min(len(old), len(new)) - prefix and old[-1 - suffix] == new[-1 - suffix]:
+        suffix += 1
+
+    if prefix:
+        # Kept: the glyphs up to the last kept visible character's own glyph;
+        # the ignorable glyphs after it go with the removed tail.
+        last_kept = view[prefix - 1]
+        cut = last_kept.own + 1 if last_kept.own is not None else last_kept.raw[-1] + 1
     else:
-        x = pairs[-1][1].bbox[2]
+        cut = 0
+    x = pairs[cut][1].origin[0] if cut < len(pairs) else pairs[-1][1].bbox[2]
+    baseline = line.baseline
+    if move is not None:
+        x += box[0] - resolved.bbox[0]
+        baseline += box[1] - resolved.bbox[1]
     removal = pairs[cut:]
-    if not tail:
+    if prefix == len(new):
         return removal, []
-    run = Run(tail, first.family, first.size, first.color, first.bold, first.italic)
-    width = _measure(run, tail, run.size)
-    if x + width > box[2] + (0.05 if op.fit == "preserve" else FIT_TOLERANCE_PT):
+
+    def original_advance(index: int) -> float | None:
+        """From this visible character to the next one in the original line."""
+        here, after = view[index].own, view[index + 1].own if index + 1 < len(view) else None
+        if here is None or after is None or pairs[here][0].synthetic or pairs[after][0].synthetic:
+            return None
+        gap = pairs[after][1].origin[0] - pairs[here][1].origin[0]
+        # A tab or a column gap is a place on the page, not letter spacing.
+        return gap if 0 < gap <= WIDEST_ADVANCE * pairs[here][0].size else None
+
+    # Per character: its run, its font, how far to the next one.
+    letters: list[tuple[str, Run, str, float]] = []
+    for match in re.finditer(r"\s+|\S+", new[prefix:]):
+        start, end = prefix + match.start(), prefix + match.end()
+        for begin, stop in _by_run(run_at, start, end):
+            run, word = run_at[begin], new[begin:stop]
+            at = begin - len(new) + len(old)
+            kept_word = begin >= len(new) - suffix
+            path = None
+            if kept_word and not spans[at].synthetic and _same_style(run, spans[at]):
+                path = fonts.of_span(spans[at], word)
+            path = path or fonts.pick(run, word)
+            for index in range(begin, stop):
+                advance = None
+                at = index - len(new) + len(old)
+                if index >= len(new) - suffix and path.startswith(native_fonts.PREFIX) and _same_style(run, spans[at]):
+                    advance = original_advance(at)
+                if advance is None:
+                    advance = adapter.text_length(path, new[index], run.size)
+                letters.append((new[index], run, path, advance))
+
+    fragments: list[dict] = []
+    for char, run, path, advance in letters:
+        last = fragments[-1] if fragments else None
+        if last is None or last["font_path"] != path or last["_run"] is not run:
+            last = {
+                "x": x, "baseline": baseline, "text": "", "font_path": path, "size": run.size, "color": run.color,
+                "width": 0.0, "_run": run,
+            }
+            if path.startswith(native_fonts.PREFIX):
+                last["advances"] = []
+            fragments.append(last)
+        last["text"] += char
+        if "advances" in last:
+            last["advances"].append(advance)
+        last["width"] += advance
+        x += advance
+    if x > box[2] + (0.05 if op.fit == "preserve" else FIT_TOLERANCE_PT) and new != old:
         return None
-    fragment = {
-        "x": x,
-        "baseline": line.baseline,
-        "text": tail,
-        "font_path": engine_fonts.font_path(_face(run)),
-        "size": run.size,
-        "color": run.color,
-        "width": width,
-    }
-    if _family_matches(run.family, style_span.font):
-        # The tail continues text set in `style_span.font`: the adapter may
-        # draw it in that very font if it has every glyph (2026-11-27).
-        fragment["src_font"] = style_span.font
-        fragment["_op"] = op.id
-    anchor = _anchor(pairs[:cut])
-    if anchor is not None:
-        fragment["anchor"] = anchor
-    return removal, [fragment]
+    anchor = _anchor(pairs[:cut]) if cut else None
+    for fragment in fragments:
+        run = fragment.pop("_run")
+        if not fragment["font_path"].startswith(native_fonts.PREFIX):
+            # The font program itself may still be loadable (2026-11-27).
+            span = next((s for s in line.spans if not s.synthetic and _same_style(run, s)
+                         and _family_matches(run.family, s.font)), None)
+            if span is not None:
+                fragment["src_font"] = span.font
+                fragment["_op"] = op.id
+        if anchor is not None:
+            fragment["anchor"] = anchor
+    # A fragment of spaces only draws nothing.
+    return removal, [fragment for fragment in fragments if fragment["text"].strip() or len(fragments) == 1]
+
+
+def _by_run(run_at: list[Run], start: int, end: int) -> list[tuple[int, int]]:
+    out, begin = [], start
+    for index in range(start + 1, end + 1):
+        if index == end or run_at[index] is not run_at[begin]:
+            out.append((begin, index))
+            begin = index
+    return out
 
 
 def _family_matches(family: str, original_font: str) -> bool:
@@ -694,6 +832,8 @@ def tag_original_font(fragments: list[dict], resolved: Resolved, op_id: str) -> 
     if span is None:
         return
     for fragment in fragments:
+        if fragment["font_path"].startswith(native_fonts.PREFIX):
+            continue  # already in the document's own font
         if (
             fragment.get("_bold") == span.bold
             and fragment.get("_italic") == span.italic
@@ -757,9 +897,10 @@ def _check_move(op: TextOp, move: tuple[float, float], target_bbox: Rect, fragme
 
 
 def plan_replace(resolved: Resolved, grid: _Grid, plan: PagePlan, page_size: tuple[float, float],
-                 occupied: list[Rect]) -> None:
+                 occupied: list[Rect], page: PageText | None = None) -> None:
     op = resolved.op = visible_runs(resolved.op)
-    check_glyphs(op)
+    fonts = Fonts(page, resolved)
+    check_glyphs(op, fonts)
     target_bbox = resolved.bbox
     first_baseline = resolved.lines[0].baseline
     if op.box is not None:
@@ -775,10 +916,7 @@ def plan_replace(resolved: Resolved, grid: _Grid, plan: PagePlan, page_size: tup
                 errors.OP_OUTSIDE_PAGE, "The moved text would reach outside the page", {"op_id": op.id}
             )
 
-    # A moved block is rewritten whole at its new place (all its glyphs go,
-    # the whole text is set from the new left edge / first baseline) -- even
-    # when its text did not change. Only an edit in place may keep a prefix.
-    partial = None if move is not None or op.align != "left" or op.line_height is not None else _partial(resolved, box)
+    partial = None if op.align != "left" or op.line_height is not None else _line_edit(resolved, box, fonts, move)
     if partial is not None:
         removal, fragments = partial
         crossing = collisions(fragments, grid, occupied)
@@ -798,6 +936,8 @@ def plan_replace(resolved: Resolved, grid: _Grid, plan: PagePlan, page_size: tup
             plan.warnings.append(
                 {"op_id": op.id, "code": errors.TEXT_OVERFLOW, "lines_over": 0, "collisions": crossing}
             )
+        if move is not None:
+            _check_move(op, move, target_bbox, fragments)
         plan.removal.extend(removal)
         plan.fragments.extend(fragments)
         _record(plan, op, resolved, target_bbox, fragments)
@@ -809,7 +949,7 @@ def plan_replace(resolved: Resolved, grid: _Grid, plan: PagePlan, page_size: tup
         line_gap = gap * scale if gap is not None else None
         if op.line_height is not None:
             line_gap = op.line_height * max(run.size for run in op.runs) * scale
-        result = place(op.runs, box, first_baseline, line_gap, op.align, scale)
+        result = place(op.runs, box, first_baseline, line_gap, op.align, scale, fonts)
         crossing = collisions(result.fragments, grid, occupied)
         outside = _outside_page(result.fragments, page_size)
         exceeds_layout = op.fit == "preserve" and (
@@ -843,7 +983,7 @@ def plan_replace(resolved: Resolved, grid: _Grid, plan: PagePlan, page_size: tup
             full_gap = gap
             if op.line_height is not None:
                 full_gap = op.line_height * max(run.size for run in op.runs)
-            full = place(op.runs, box, first_baseline, full_gap, op.align, 1.0)
+            full = place(op.runs, box, first_baseline, full_gap, op.align, 1.0, fonts)
             if not collisions(full.fragments, grid, occupied) and not _outside_page(full.fragments, page_size):
                 result, scale = full, 1.0
                 plan.warnings.append(
@@ -900,7 +1040,7 @@ def _ink_after(item: Resolved, plan: PagePlan) -> tuple[list[Rect], list[Rect]]:
 
 
 def _check_edited_neighbors(replacements: list[Resolved], plans: dict[str, PagePlan],
-                            grid: _Grid, size: tuple[float, float]) -> None:
+                            grid: _Grid, size: tuple[float, float], page: PageText) -> None:
     # A neighboring edit can keep part of its original line, move it away, or
     # introduce new ink. Resolve those final positions before checking overlap.
     ink = {item.op.id: _ink_after(item, plans[item.op.id]) for item in replacements}
@@ -920,7 +1060,7 @@ def _check_edited_neighbors(replacements: list[Resolved], plans: dict[str, PageP
         if not nearby or not any(intersects(band, other) for band in own for other in nearby):
             continue
         revised = PagePlan()
-        plan_replace(item, grid, revised, size, obstacles)
+        plan_replace(item, grid, revised, size, obstacles, page)
         plans[item.op.id] = revised
         ink[item.op.id] = _ink_after(item, revised)
 
@@ -961,9 +1101,9 @@ def plan_page(page: PageText, ops: list[TextOp]) -> PagePlan:
             part.changed_regions.append(item.bbox)
         else:
             replacements.append(item)
-            plan_replace(item, grid, part, size, [])
+            plan_replace(item, grid, part, size, [], page)
     if len(replacements) > 1:
-        _check_edited_neighbors(replacements, plans, grid, size)
+        _check_edited_neighbors(replacements, plans, grid, size, page)
     plan = PagePlan()
     for op_id, part in plans.items():
         plan.removal.extend(part.removal)

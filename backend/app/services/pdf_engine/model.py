@@ -194,6 +194,9 @@ class PageText:
     has_text: bool
     scanned: bool
     font_types: dict[str, str] = field(default_factory=dict)
+    # Font name -> the fonts of that name new text can be written with
+    # (`native_fonts.NativeFont`; two subsets may share a name).
+    native_fonts: dict[str, list] = field(default_factory=dict)
 
     def block(self, block_id: str) -> Block | None:
         for block in self.blocks:

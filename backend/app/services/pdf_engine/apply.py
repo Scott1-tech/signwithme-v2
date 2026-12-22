@@ -17,7 +17,7 @@ Order (B2):
 """
 from __future__ import annotations
 
-from app.services.pdf_engine import adapter, errors, forms
+from app.services.pdf_engine import adapter, errors, forms, native_fonts
 from app.services.pdf_engine import fonts as engine_fonts
 from app.services.pdf_engine.model import IGNORABLE, EngineResult, PageRef, PageText, intersects, rect_dict
 from app.services.pdf_engine.ops import ImageRemoveOp, LinkOp, PageOp, RedactOp, TextOp
@@ -135,7 +135,8 @@ def execute_plan(doc: adapter.Doc, index: int, page: PageText, plan: PagePlan) -
             if not _visible(char):
                 continue
             face = engine_fonts.face_for(engine_fonts.suggest_family(span.font), span.bold, span.italic)
-            if engine_fonts.refusal(char.c, face) is not None:
+            own = next((font.path for font in page.native_fonts.get(span.font, []) if font.has(char.c)), None)
+            if own is None and engine_fonts.refusal(char.c, face) is not None:
                 lost += 1
                 continue
             color = ((span.color >> 16) & 255, (span.color >> 8) & 255, span.color & 255)
@@ -144,7 +145,7 @@ def execute_plan(doc: adapter.Doc, index: int, page: PageText, plan: PagePlan) -
                     "x": char.origin[0],
                     "baseline": char.origin[1],
                     "text": char.c,
-                    "font_path": engine_fonts.font_path(face),
+                    "font_path": own or engine_fonts.font_path(face),
                     "size": span.size,
                     "color": tuple(c / 255.0 for c in color),
                     # Redrawn in its own font when possible (2026-11-27).
@@ -191,13 +192,14 @@ def reuse_original_fonts(doc: adapter.Doc, index: int, page: PageText, fragments
 
     if not getattr(settings, "editor_reuse_original_fonts", True):
         return 0
+    native = sum(fragment["font_path"].startswith(native_fonts.PREFIX) for fragment in fragments)
     groups: dict[tuple[str, str], list[dict]] = {}
     for fragment in fragments:
         src = fragment.get("src_font")
-        if src:
+        if src and not fragment["font_path"].startswith(native_fonts.PREFIX):
             groups.setdefault((str(fragment.get("_op", "")), src), []).append(fragment)
     if not groups:
-        return 0
+        return native
     shown: dict[str, str] = {}
     for _block, line in page.all_lines():
         for span, char in line.chars:
@@ -242,7 +244,7 @@ def reuse_original_fonts(doc: adapter.Doc, index: int, page: PageText, fragments
             fragment["font_path"] = path
             fragment["width"] = width
             switched += 1
-    return switched
+    return native + switched
 
 
 def _split(ops: list):
