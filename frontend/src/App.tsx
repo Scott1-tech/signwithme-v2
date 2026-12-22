@@ -16,6 +16,7 @@ const ContractWorkspace = page(() => import('./pages/ContractWorkspace'), 'Contr
 const WorkspaceDefaultRedirect = page(() => import('./pages/ContractWorkspace'), 'WorkspaceDefaultRedirect');
 const FinalContract = page(() => import('./pages/FinalContract'), 'FinalContract');
 const MySignatures = page(() => import('./pages/MySignatures'), 'MySignatures');
+const PdfTools = page(() => import('./pages/PdfTools'), 'PdfTools');
 const ReviewQueue = page(() => import('./pages/ReviewQueue'), 'ReviewQueue');
 const SharedForm = page(() => import('./pages/SharedForm'), 'SharedForm');
 const TemplateManager = page(() => import('./pages/TemplateManager'), 'TemplateManager');
@@ -53,6 +54,7 @@ export default function App() {
         <Route path="contracts/:contractId/:panel" element={<ContractWorkspace />} />
         <Route path="contracts/:contractId" element={<WorkspaceDefaultRedirect />} />
         <Route path="signatures" element={<MySignatures />} />
+        <Route path="tools/:toolId?" element={<PdfTools />} />
         <Route path="account" element={<Account />} />
         <Route
           path="review"

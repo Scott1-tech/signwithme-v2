@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import BASE, ensure_target_is_up, run_registry  # noqa: E402
 
 SUITES = [
+    ("tools", "test_tools"),
     ("layout", "test_layout_drag"),
     ("move", "test_move_all"),
     ("warnings", "test_warnings"),

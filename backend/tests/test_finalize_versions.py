@@ -101,7 +101,7 @@ def test_finalize_reads_the_version_not_the_original(api, contractor_token, uplo
 def test_legacy_finalize_is_byte_for_byte_unchanged(api, contractor_token, ready_template, filled_contract_bytes, monkeypatch):
     """Same upload twice: one contract never touches the editor (legacy), the
     other has a document with only version 1. Their finals are identical
-    (modulo /CreationDate), and the legacy one reads `contracts.file_path`."""
+    (modulo the modified date), and the legacy one reads `contracts.file_path`."""
     from app.services import storage as storage_module
 
     ids = []

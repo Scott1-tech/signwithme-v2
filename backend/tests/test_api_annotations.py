@@ -718,18 +718,21 @@ def test_the_overlay_emits_annotations_after_the_slot_marks(
 # accepted too. The old pattern only knew the plain one, matched NOTHING, and
 # every "modulo /CreationDate" comparison was really a raw one -- it failed
 # whenever the two builds straddled a wall-clock second (a slow, full run).
-_CREATION_DATE = re.compile(rb"/CreationDate \(D(:|\\072)\d{14}Z\)")
+# (2026-12-22: the created date is the document's own and never moves; the
+# modified date is the build's clock, in the Info dictionary and twice in XMP.)
+_MOD_DATE = re.compile(rb"/ModDate \(D(:|\\072)\d{14}Z\)")
+_XMP_DATE = re.compile(rb"(<xmp:(?:ModifyDate|MetadataDate)>)[0-9T:+-]{25}<")
 
 
 def _timeless(pdf_bytes: bytes) -> bytes:
-    """The document with only its /CreationDate neutralised -- same length, so
-    every byte offset in the xref table is unchanged. Exactly one date must be
+    """The document with only its modified date neutralised -- same length, so
+    every byte offset in the xref table is unchanged. Every copy must be
     found: a pattern that silently matches nothing makes the comparison
     clock-dependent again."""
-    out, count = _CREATION_DATE.subn(
-        lambda m: b"/CreationDate (D" + m.group(1) + b"00000000000000Z)", pdf_bytes
-    )
-    assert count == 1, f"expected exactly one /CreationDate, found {count}"
+    out, count = _MOD_DATE.subn(lambda m: b"/ModDate (D" + m.group(1) + b"0" * 14 + b"Z)", pdf_bytes)
+    assert count == 1, f"expected exactly one /ModDate, found {count}"
+    out, count = _XMP_DATE.subn(lambda m: m.group(1) + b"0" * 25 + b"<", out)
+    assert count == 2, f"expected both XMP dates, found {count}"
     return out
 
 
