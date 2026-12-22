@@ -38,6 +38,7 @@ import unicodedata
 
 import pymupdf
 
+from app.services import pdf_metadata
 from app.services.pdf_engine import errors
 from app.services.pdf_engine.lines import RawBlock, assemble
 from app.services.pdf_engine.model import (
@@ -143,6 +144,25 @@ def font_metrics(font_path: str) -> tuple[float, float]:
     with LOCK:
         font = _font(font_path)
         return float(font.ascender), float(font.descender)
+
+
+_INFO_NAMES = {
+    "title": "title", "author": "author", "subject": "subject", "keywords": "keywords",
+    "creator": "creator", "producer": "producer", "creationDate": "created", "modDate": "modified",
+}
+
+
+def read_info(doc: "pymupdf.Document") -> pdf_metadata.DocInfo:
+    """The Info dictionary first, XMP for what it leaves out."""
+    raw = doc.metadata or {}
+    own = pdf_metadata.DocInfo(**{name: raw.get(key) for key, name in _INFO_NAMES.items()}).clean()
+    return own.or_else(pdf_metadata.read_xmp(doc.get_xml_metadata()))
+
+
+def write_info(doc: "pymupdf.Document", info: pdf_metadata.DocInfo) -> None:
+    xmp = pdf_metadata.write_xmp(doc.get_xml_metadata(), info)
+    doc.set_metadata({key: getattr(info, name) for key, name in _INFO_NAMES.items()})
+    doc.set_xml_metadata(xmp)
 
 
 class Doc:
@@ -1406,6 +1426,12 @@ class Doc:
                 self._doc.subset_fonts()
             self.repair_tounicode()
             return self._doc.tobytes(garbage=3, deflate=True)
+
+    def stamp_modified(self) -> None:
+        """Say when this document was changed (now) and keep the rest of what
+        it says about itself, in both of its copies (`pdf_metadata`)."""
+        with LOCK:
+            write_info(self._doc, pdf_metadata.revised(read_info(self._doc)))
 
     def repair_tounicode(self) -> int:
         """Every font's ToUnicode CMap that is not valid UTF-16BE is written

@@ -28,7 +28,7 @@ def _freeze(monkeypatch):
         def now(cls, tz=None):
             return real.datetime(2026, 9, 29, 12, 0, 0, tzinfo=tz)
 
-    monkeypatch.setattr("app.services.pdf_builder.datetime", Frozen)
+    monkeypatch.setattr("app.services.pdf_metadata.datetime", Frozen)
 
 
 def _inputs(signature_png: bytes, **extra):

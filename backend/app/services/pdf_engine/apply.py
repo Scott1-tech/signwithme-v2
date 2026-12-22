@@ -428,6 +428,7 @@ def apply_ops(pdf_bytes: bytes, page_refs: list[PageRef], ops: list) -> EngineRe
         forms.apply_field_ops(doc, plan.final_uids, fields, removed_names=removed_names,
                               deleted_uids=plan.deleted, warnings=warnings, regions=regions)
         doc.set_page_ids(plan.final_uids)
+        doc.stamp_modified()
         data = doc.save(subset_fonts=wrote, incremental=incremental)
     with adapter.Doc(data) as out:
         pages = [out.page_info(i) for i in range(out.page_count)]

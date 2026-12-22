@@ -568,7 +568,7 @@ def test_text_model_ids_are_stable_and_compact():
     assert len(span["chars"][0]) == 5
 
 
-def test_pymupdf_is_imported_only_by_the_adapter():
+def test_pymupdf_is_imported_only_by_the_adapter_and_the_toolkit():
     app_dir = Path(__file__).resolve().parents[1] / "app"
     pattern = re.compile(r"^\s*(import\s+(pymupdf|fitz)\b|from\s+(pymupdf|fitz)\b)", re.MULTILINE)
     offenders = [
@@ -576,7 +576,7 @@ def test_pymupdf_is_imported_only_by_the_adapter():
         for path in app_dir.rglob("*.py")
         if pattern.search(path.read_text(encoding="utf-8"))
     ]
-    assert offenders == [str(Path("services/pdf_engine/adapter.py"))]
+    assert sorted(offenders) == [str(Path(f"services/pdf_engine/{name}.py")) for name in ("adapter", "toolkit")]
 
 
 def test_preview_hides_the_block_and_applies_other_ops():
