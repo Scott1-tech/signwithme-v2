@@ -11,6 +11,7 @@ from collections import OrderedDict
 
 from app.services.pdf_engine import adapter
 from app.services.pdf_engine import fonts as engine_fonts
+from app.services.pdf_engine.lines import line_edit_view
 from app.services.pdf_engine.model import PageInfo, PageText, rect_dict
 
 _TEXT_CACHE: "OrderedDict[tuple[str, int], PageText]" = OrderedDict()
@@ -150,7 +151,7 @@ def _wire_spans(line) -> list[dict]:
 def text_model_dict(page: PageText) -> dict:
     """The compact wire form of `TextModelOut` (without the page/version keys)."""
     blocks = []
-    for block in page.blocks:
+    for block in line_edit_view(page).blocks:
         lines = []
         for line in block.lines:
             spans = _wire_spans(line)

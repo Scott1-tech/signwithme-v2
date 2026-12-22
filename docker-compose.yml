@@ -63,6 +63,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      # The address people open, used in share-for-fill links.
+      SHARE_BASE_URL: ${SHARE_BASE_URL:-http://localhost:3000}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       DEBUG: ${DEBUG:-false}

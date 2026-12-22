@@ -117,7 +117,8 @@ def _(page, mock: MockApi) -> None:
     equals(storage(page, KEY), None, "the browser key is gone …")
     equals(storage(page, MIGRATED), json.loads(seed), "… renamed to .migrated, untouched")
     equals(len(rows(page)), 2, "still drawn")
-    contains(page.locator('[data-testid="editor-hint"]').inner_text(), "saved on the server", "the hint says so")
+    equals(page.locator('[data-testid="editor-hint"][data-storage="browser"]').count(), 0,
+           "no «saved in this browser only» hint any more")
     clean(mock)
 
 
@@ -190,33 +191,33 @@ def _(page, mock: MockApi) -> None:
     place_text(page, "another", text_box=False)
     page.wait_for_function(
         "(k) => (JSON.parse(localStorage.getItem(k) || '[]')).length === 2", arg=KEY, timeout=5000)
-    contains(page.locator('[data-testid="editor-hint"]').inner_text(), "saved in this browser only", "the old hint")
+    contains(page.locator('[data-testid="editor-hint"]').inner_text().lower(), "saved in this browser only", "the old hint")
     clean(mock)
 
 
-@test("a_change_is_put_with_the_revision_and_in_a_session_it_rides_the_draft")
+@test("a_change_starts_the_draft_and_is_saved_with_apply_changes")
 def _(page, mock: MockApi) -> None:
+    """Sejda: an annotation is a change like any other -- it starts the draft
+    and is written by «Apply changes», never on its own."""
     doc = install(mock)
     open_doc(page, mock)
     page.wait_for_selector('[data-testid="workspace"][data-markup-sync="synced"]', timeout=10000)
     place_text(page, "first note")
-    truthy(wait_until(page, lambda: len(doc.markup_puts) == 1, 5000), "PUT after the debounce")
-    equals(doc.markup_puts[0]["revision"], 0, "revision 0")
-    equals(text_of(doc.markup_puts[0]["elements"][0]), "first note", "the text")
-    truthy("page" not in doc.markup_puts[0]["elements"][0], "page_uid only")
-    equals(storage(page, KEY), None, "the browser key is not written any more")
-    # In a session the server refuses a markup PUT: it goes with the draft.
-    page.locator('[data-testid="editor-edit-pdf"]').click()
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=8000)
-    place_text(page, "second note", y=520)
     truthy(wait_until(page, lambda: any(body.get("markup") for body in doc.draft_puts), 6000),
            f"the draft PUT carries the markup ({doc.draft_puts})")
-    markup = next(body["markup"] for body in doc.draft_puts if body.get("markup"))
+    equals(len(doc.draft_posts), 1, "the first change started ONE draft")
+    place_text(page, "second note", y=520)
+    truthy(wait_until(page, lambda: any(len(body.get("markup") or []) == 2 for body in doc.draft_puts), 6000),
+           "the second rides the same draft")
+    markup = [body["markup"] for body in doc.draft_puts if body.get("markup")][-1]
     equals(sorted(text_of(e) for e in markup), ["first note", "second note"], "the whole layer")
-    equals(len(doc.markup_puts), 1, "no markup PUT during the session")
+    truthy(all("page" not in e for e in markup), "page_uid only")
+    equals(doc.markup_puts, [], "no markup PUT of its own")
+    equals(storage(page, KEY), None, "the browser key is not written any more")
     page.locator('[data-testid="editor-save"]').click()
     page.wait_for_selector('[data-testid="workspace"][data-session="view"]', timeout=8000)
-    equals(doc.markup_revision, 2, "the commit wrote it (revision 1 → 2)")
+    equals(doc.markup_revision, 1, "the commit wrote it")
     equals(sorted(text_of(e) for e in doc.markup), ["first note", "second note"], "on the server")
     clean(mock)
 
@@ -226,9 +227,8 @@ def _(page, mock: MockApi) -> None:
     doc = install(mock)
     open_doc(page, mock)
     page.wait_for_selector('[data-testid="workspace"][data-markup-sync="synced"]', timeout=10000)
-    page.locator('[data-testid="editor-edit-pdf"]').click()
-    page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=8000)
     place_text(page, "thrown away")
+    page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=8000)
     truthy(wait_until(page, lambda: any(body.get("markup") for body in doc.draft_puts), 6000), "in the draft")
     page.locator('[data-testid="editor-cancel"]').click()
     page.wait_for_selector('[data-testid="workspace"][data-session="view"]', timeout=8000)

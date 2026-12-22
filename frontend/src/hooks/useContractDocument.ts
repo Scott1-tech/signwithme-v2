@@ -23,12 +23,8 @@ import { documentCache } from '../lib/documentCache';
  * A server without the editor (404) or a PDF the engine cannot open (422
  * `pdf_encrypted` / `pdf_corrupt`) falls back to the old `/file` path, and
  * `editor.status` says `unavailable`: everything else in the workspace keeps
- * working exactly as before. Any OTHER failure of the editor calls is also
- * not allowed to cost the reader the document: it falls back the same way,
- * with the reason kept in `editor.reason`.
- *
- * `loadError` is only the PDF fetch's own failure; a page that shows one
- * error line for everything copies it into its own state.
+ * working exactly as before. Once a versioned document is found, a failed
+ * request offers a retry of that version.
  */
 
 export type EditorStatus = 'loading' | 'ready' | 'unavailable';
@@ -67,6 +63,8 @@ export function useContractDocument(contractId: string | undefined): ContractDoc
   const [editor, setEditor] = useState<EditorDocument>(LOADING);
   const [sourceVersion, setSourceVersion] = useState<number | null>(null);
   const versionRef = useRef<number | null>(null);
+  const versionedRef = useRef(false);
+  const requestRef = useRef(0);
   const liveFor = useRef<string | undefined>(contractId);
   liveFor.current = contractId;
 
@@ -83,54 +81,54 @@ export function useContractDocument(contractId: string | undefined): ContractDoc
 
   const load = useCallback(
     async (id: string, initial: boolean) => {
+      const request = ++requestRef.current;
+      const current = () => liveFor.current === id && request === requestRef.current;
+      const failed = (cause: unknown) => {
+        if (!current()) return;
+        const reason = describe(cause, 'The current PDF could not be loaded.');
+        versionRef.current = null;
+        setSource(null);
+        setSourceVersion(null);
+        setEditor({ status: 'unavailable', doc: null, pages: [], reason });
+        setLoadError(reason);
+      };
       let doc: DocumentOut | null = null;
       let pages: PageOut[] = [];
       let reason: string | null = null;
       try {
         doc = await documentApi.get(id);
+        if (!current()) return;
+        versionedRef.current = true;
         // The bytes do not wait for the page list: both are asked for at once.
         const versionNo = doc.current_version.version_no;
         if (initial || versionNo !== versionRef.current) void bytesFor(id, versionNo).catch(() => undefined);
         pages = await documentApi.pages(id, versionNo);
       } catch (cause) {
+        if (!current()) return;
+        if (versionedRef.current || !isEditorUnavailable(cause)) {
+          failed(cause);
+          return;
+        }
         doc = null;
         pages = [];
-        reason = isEditorUnavailable(cause)
-          ? 'This server has no document editor for this file'
-          : describe(cause, 'The document editor could not be reached');
+        reason = 'This server has no document editor for this file';
       }
-      if (liveFor.current !== id) return;
+      if (!current()) return;
       const versionNo = doc ? doc.current_version.version_no : null;
-      if (initial || versionNo !== versionRef.current) {
+      if (initial || versionNo === null || versionNo !== versionRef.current) {
         try {
           const data = await bytesFor(id, versionNo);
-          if (liveFor.current !== id) return;
+          if (!current()) return;
           versionRef.current = versionNo;
           setSourceVersion(versionNo);
           setSource(data);
           setLoadError(null);
         } catch (cause) {
-          if (liveFor.current !== id) return;
-          if (doc && versionNo !== null && versionNo > 1) {
-            // The version file would not come: the reader still gets the upload.
-            try {
-              const data = await fetchPdf(`/api/contracts/${id}/file`);
-              if (liveFor.current !== id) return;
-              versionRef.current = null;
-              setSourceVersion(null);
-              setSource(data);
-              doc = null;
-              pages = [];
-              reason = describe(cause, 'The current version could not be loaded');
-            } catch (again) {
-              setLoadError(describe(again, 'Failed to load PDF'));
-            }
-          } else {
-            setLoadError(describe(cause, 'Failed to load PDF'));
-          }
+          failed(cause);
+          return;
         }
       }
-      if (liveFor.current !== id) return;
+      if (!current()) return;
       setEditor(
         doc
           ? { status: 'ready', doc, pages, reason: null }
@@ -143,8 +141,13 @@ export function useContractDocument(contractId: string | undefined): ContractDoc
   useEffect(() => {
     if (!contractId) return;
     setEditor(LOADING);
+    setSource(null);
+    setSourceVersion(null);
+    setLoadError(null);
+    versionedRef.current = false;
     versionRef.current = null;
     void load(contractId, true);
+    return () => { requestRef.current += 1; };
   }, [contractId, load]);
 
   const reload = useCallback(async () => {

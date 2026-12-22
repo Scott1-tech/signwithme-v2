@@ -60,6 +60,7 @@ interface Props {
     finalAvailable: boolean;
     busy: boolean;
     onDownload: () => void;
+    unavailable?: boolean;
     /** F2: the button opens the export dialog (the server's current version, annotations in or out). */
     exportDialog?: boolean;
   };
@@ -87,6 +88,7 @@ export function EditorTopBar({ title, subtitle, finalize, download, session, sha
 
   return (
     <header className="sj-topbar" data-testid="editor-topbar" aria-label="Document">
+      <span className="edit-document-icon" aria-hidden="true"><Icon name="pages" size={21} /></span>
       <div className="sj-topbar__name">
         <span className="sj-topbar__title" data-testid="editor-topbar-title" title={title}>
           {title}
@@ -119,7 +121,7 @@ export function EditorTopBar({ title, subtitle, finalize, download, session, sha
                 : 'Download PDF — the uploaded PDF'
           }
           title={downloadTitle}
-          disabled={download.busy}
+          disabled={download.busy || download.unavailable}
           onClick={download.onDownload}
         >
           <Icon name="download" />

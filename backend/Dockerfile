@@ -27,7 +27,7 @@ RUN useradd --create-home --uid 10001 appuser \
 USER appuser
 
 EXPOSE 8000
-ENTRYPOINT ["/app/entrypoint.sh"]
+ENTRYPOINT ["/bin/bash", "/app/entrypoint.sh"]
 # One worker: Render's free plan has 512 MB of RAM, and a second worker would
 # double the memory the PDF libraries need. docker-compose.gcp.yml sets the same.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

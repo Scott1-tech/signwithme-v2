@@ -30,7 +30,7 @@ export async function readPdfThumbnail(file: File, maxWidth = 176): Promise<PdfT
   let doc: PDFDocumentProxy | null = null;
   try {
     const bytes = await file.arrayBuffer();
-    doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
+    doc = await pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false }).promise;
     const pageCount = doc.numPages;
 
     let thumbnail: string | null = null;

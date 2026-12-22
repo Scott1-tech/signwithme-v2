@@ -15,10 +15,13 @@ export function Layout() {
           <NavLink to="/" end>
             Dashboard
           </NavLink>
+          <NavLink to="/auto-sign">Auto sign</NavLink>
           <NavLink to="/contracts/new">Upload contract</NavLink>
           <NavLink to="/signatures">My signatures</NavLink>
           {isAtLeast('admin') && <NavLink to="/templates">Templates</NavLink>}
           {isAtLeast('reviewer') && <NavLink to="/review">Review queue</NavLink>}
+          {/* An extra: signing is what the app is for, so its links come first. */}
+          <NavLink to="/tools">PDF tools</NavLink>
           <NavLink to="/account">Password</NavLink>
         </nav>
         <div className="app__user">

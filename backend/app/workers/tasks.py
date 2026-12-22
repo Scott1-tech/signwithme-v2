@@ -109,6 +109,7 @@ def _template_match(
     """Best effort: a failure here only loses the warning, never the parse."""
     try:
         with storage.local_copy(template.file_path) as template_path:
+            parser.cache_source(template_path, template.file_hash, schema, namespace=template.id)
             if page_map is None:
                 return parser.template_match(template_path, contract_path, schema)
             return parser.template_match(template_path, contract_path, schema, page_map)
@@ -195,11 +196,13 @@ def process_contract_task(self, contract_id: str) -> dict:
 
         # PDF editor v2: read the document that is signed -- the CURRENT
         # version (original upload for a legacy contract, identity page map).
-        from app.services.documents import signing_source
+        from app.services.documents import analysis_page_hashes, signing_source
 
         source = signing_source(contract)
         page_map = source.page_map
         with _parse_copy(source) as path:
+            parser.cache_source(path, source.file_hash, schema, namespace=contract.id,
+                                page_hashes=analysis_page_hashes(db, contract, source))
             text_layer = parser.analyze_text_layer(path)
             if text_layer.needs_ocr:
                 # Reporting every field as missing would be technically true and

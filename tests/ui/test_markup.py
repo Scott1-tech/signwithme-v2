@@ -226,6 +226,8 @@ def _(page, mock: MockApi) -> None:
         tool = page.locator(f'[data-testid="tool-{name}"]')
         equals(tool.count(), 1, f"tool-{name} is on the toolbar")
         equals(tool.get_attribute("aria-keyshortcuts"), key, f"{name} announces {key}")
+    arm_tool(page, "select")  # the Edit page opens with Edit text armed
+    page.wait_for_timeout(150)
     equals(page.locator(".pdf-text-layer").count(), 0, "no text layer with Select")
     page.keyboard.press("h")
     page.wait_for_timeout(120)
@@ -667,6 +669,8 @@ def _(page, mock: MockApi) -> None:
     button = page.locator('[data-testid="pdf-search-highlight-all"]')
     truthy(button.is_disabled(), "off without a query")
     search_for(page, "column", 2)
+    arm_tool(page, "select")  # the Edit page opens with Edit text armed
+    page.wait_for_timeout(150)
     equals(page.locator(".pdf-text-layer").count(), 0, "no text layer needed (Select armed)")
     scale = scale_of(page)
     hits = page.evaluate(
@@ -752,7 +756,7 @@ def _(page, mock: MockApi) -> None:
 def _(page, mock: MockApi) -> None:
     open_doc(page, mock, panel="sign")
     open_section(page, "layout")
-    select = page.locator('select[aria-label="Date font"]')
+    select = page.locator('[data-testid="layout-date-font"]')
     options = select.evaluate("(el) => [...el.options].map((o) => o.value)")
     equals(options, ["Helvetica", "Times-Roman", "Courier", "LiberationSans", "LiberationSerif",
                      "LiberationMono"], "the six families")
@@ -789,7 +793,7 @@ def _(page, mock: MockApi) -> None:
 def _(page, mock: MockApi) -> None:
     open_doc(page, mock, panel="sign")
     open_section(page, "layout")
-    page.locator('select[aria-label="Date font"]').select_option("Courier")
+    page.locator('[data-testid="layout-date-font"]').select_option("Courier")
     page.wait_for_timeout(120)
     # Bold on, then off again: back to the old shape.
     page.locator('[data-testid="layout-date-bold"]').click()

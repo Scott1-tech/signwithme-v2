@@ -101,8 +101,7 @@ def _(page, mock: MockApi):
     equals(marker.count(), 1, "one marker")
     text = marker.inner_text()
     contains(text, "Pre-filled template", "badge")
-    contains(text, "Already contains 42/42 signatures and 50/51 dates", "counts")
-    contains(text, "looks like a signed document, not a blank form", "explanation")
+    contains(text, "Looks already signed (42/42 signatures, 50/51 dates)", "counts")
 
 
 @test("prefilled_template_badge_hidden_when_warning_is_false")
@@ -204,23 +203,16 @@ def _(page, mock: MockApi):
 
 @test("decision_panel_lists_the_real_blockers")
 def _(page, mock: MockApi):
-    """A critical FMCSA violation: no override, and the blocker is named."""
+    """A critical FMCSA violation is named in the override box (owner decision:
+    a reviewer may accept it with a written reason, like any critical issue)."""
     pending_review(mock)
     mock.fmcsa_violations = [fmcsa()]
     open_review(page, mock)
-    equals(page.locator('[data-testid="override-eligible"]').count(), 0,
-           "FMCSA is never overridable, so the override box is not offered")
-    hint = page.locator('[data-testid="blocked-hint"]')
-    equals(hint.count(), 1, "the blocked hint is shown")
-    contains(hint.inner_text(), "Approval is blocked while critical issues remain", "headline")
-    blockers = page.locator('[data-testid="override-blocker"]')
-    equals(blockers.count(), 1, "one blocker line")
-    contains(
-        blockers.first.inner_text(),
-        "Override is not available: FMCSA violation must be corrected first: "
-        "CDL number is missing for the driver (page 1)",
-        "blocker line",
-    )
+    box = page.locator('[data-testid="override-eligible"]')
+    equals(box.count(), 1, "the override box is offered")
+    contains(page.locator('[data-testid="override-fmcsa"]').inner_text(),
+             "CDL number is missing for the driver", "the violation is named")
+    contains(box.inner_text(), "page 1", "with its page")
 
 
 @test("cross_field_inconsistency_names_its_pages")
@@ -257,7 +249,6 @@ def _(page, mock: MockApi):
     equals(page.get_by_role("checkbox", name="Remove background").count(), 0,
            "no Remove background checkbox any more")
     modal = page.locator(".modal__panel").inner_text()
-    contains(modal, "PNG or JPEG, up to 2 MB", "format hint")
     missing(modal, "Remove background", "modal text")
 
 

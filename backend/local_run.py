@@ -54,6 +54,12 @@ def _add_missing_columns(engine) -> None:
             connection.execute(
                 text("UPDATE users SET email_verified = 1 WHERE role IN ('admin', 'reviewer')")
             )
+    if "token_version" not in columns:
+        # alembic revision 0009 on Postgres.
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+            )
 
 
 class _Inline:

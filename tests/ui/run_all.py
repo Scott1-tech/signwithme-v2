@@ -23,6 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _harness import BASE, ensure_target_is_up, run_registry  # noqa: E402
 
 SUITES = [
+    ("autosign", "test_auto_sign"),
+    ("tools", "test_tools"),
     ("layout", "test_layout_drag"),
     ("move", "test_move_all"),
     ("warnings", "test_warnings"),
@@ -43,6 +45,8 @@ SUITES = [
     # F1b: the edit session, editing the PDF's own text, markup on the server.
     ("session", "test_session"),
     ("textedit2", "test_text_edit_v2"),
+    ("texteditsejda", "test_text_edit_sejda"),
+    ("selectsejda", "test_select_sejda"),
     ("markupmig", "test_markup_migration"),
     # F2: the rest of the editor's interface (B2 live).
     ("textbox", "test_textbox"),

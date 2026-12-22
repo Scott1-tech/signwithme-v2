@@ -32,14 +32,19 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import re
 import threading
 import unicodedata
 
 import pymupdf
 
-from app.services.pdf_engine import errors
+from app.services import pdf_metadata
+from app.services.fonts import EMBEDDED_FONT_FILES
+from app.services.pdf_engine import errors, native_fonts
 from app.services.pdf_engine.lines import RawBlock, assemble
 from app.services.pdf_engine.model import (
+    IGNORABLE,
     Char,
     Line,
     PageInfo,
@@ -81,56 +86,135 @@ SPLICE_CHECK_THRESHOLD = 48  # the QA pixel threshold (0..255 per channel)
 RESET_GSTATE = "<</Type/ExtGState/CA 1/ca 1/BM/Normal/SMask/None/OP false/op false/OPM 0>>"
 
 
+# The one text operator of a stream PyMuPDF's `insert_text` wrote.
+_SHOW = re.compile(rb"\[(?:<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\)|[^\]<(])*\]\s*TJ", re.DOTALL)
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
 BASE14_PREFIX = "base14:"
+# A font program taken out of the document being edited (2026-11-27): new text
+# is drawn in the ORIGINAL font when that font has every glyph it needs.
+# `orig:<sha256 of the program>`; the bytes live in `_ORIGINAL_FONTS`.
+ORIGINAL_PREFIX = "orig:"
+_ORIGINAL_FONTS: dict[str, bytes] = {}
+_ORIGINAL_FONTS_MAX = 64
+# Only TrueType / OpenType programs are re-embedded: MuPDF loads them
+# reliably as a new font. Bare CFF, Type1 and Type3 keep the substitute face.
+REUSABLE_FONT_EXTS = ("ttf", "otf")
 
 
 def _font(path: str) -> "pymupdf.Font":
-    """A font by file path, or `base14:<helv|hebo|...>` for a standard-14 face."""
+    """A font by file path, `base14:<helv|hebo|...>` for a standard-14 face,
+    or `orig:<sha>` for a font program extracted from the document."""
     font = _FONT_CACHE.get(path)
     if font is None:
         if path.startswith(BASE14_PREFIX):
             font = pymupdf.Font(fontname=path[len(BASE14_PREFIX):])
+        elif path.startswith(ORIGINAL_PREFIX):
+            font = pymupdf.Font(fontbuffer=_ORIGINAL_FONTS[path])
         else:
             font = pymupdf.Font(fontfile=path)
         _FONT_CACHE[path] = font
     return font
 
 
+def register_original_font(program: bytes) -> str:
+    """Keep an extracted font program; returns its `orig:` path."""
+    path = ORIGINAL_PREFIX + hashlib.sha256(program).hexdigest()
+    with LOCK:
+        if path not in _ORIGINAL_FONTS:
+            while len(_ORIGINAL_FONTS) >= _ORIGINAL_FONTS_MAX:
+                old = next(iter(_ORIGINAL_FONTS))
+                _ORIGINAL_FONTS.pop(old, None)
+                _FONT_CACHE.pop(old, None)
+            _ORIGINAL_FONTS[path] = program
+    return path
+
+
+def font_has_glyphs(font_path: str, text: str) -> bool:
+    """Does the font map every character of `text` to a real glyph?"""
+    if font_path.startswith(native_fonts.PREFIX):
+        return native_fonts.get(font_path).has(text)
+    with LOCK:
+        font = _font(font_path)
+        return all(font.has_glyph(ord(ch)) for ch in text)
+
+
 def text_length(font_path: str, text: str, size: float) -> float:
+    if font_path.startswith(native_fonts.PREFIX):
+        return native_fonts.get(font_path).length(text, size)
     with LOCK:
         return float(_font(font_path).text_length(text, fontsize=size))
 
 
 def font_metrics(font_path: str) -> tuple[float, float]:
     """(ascender, descender) of a font file, per unit of font size."""
+    if font_path.startswith(native_fonts.PREFIX):
+        font = native_fonts.get(font_path)
+        return font.ascender, font.descender
     with LOCK:
         font = _font(font_path)
         return float(font.ascender), float(font.descender)
 
 
+_INFO_NAMES = {
+    "title": "title", "author": "author", "subject": "subject", "keywords": "keywords",
+    "creator": "creator", "producer": "producer", "creationDate": "created", "modDate": "modified",
+}
+
+
+def read_info(doc: "pymupdf.Document") -> pdf_metadata.DocInfo:
+    """The Info dictionary first, XMP for what it leaves out."""
+    raw = doc.metadata or {}
+    own = pdf_metadata.DocInfo(**{name: raw.get(key) for key, name in _INFO_NAMES.items()}).clean()
+    return own.or_else(pdf_metadata.read_xmp(doc.get_xml_metadata()))
+
+
+def write_info(doc: "pymupdf.Document", info: pdf_metadata.DocInfo) -> None:
+    xmp = pdf_metadata.write_xmp(doc.get_xml_metadata(), info)
+    doc.set_metadata({key: getattr(info, name) for key, name in _INFO_NAMES.items()})
+    doc.set_xml_metadata(xmp)
+
+
 class Doc:
     """An open PDF. Use as a context manager; every method takes the lock."""
 
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, *, incremental: bool = False):
+        """`incremental=True` opens the bytes from a private temporary file so
+        that `save(incremental=True)` can append the changes to the original
+        bytes instead of rewriting the file (MuPDF saves incrementally only
+        into the file a document was opened from)."""
         self.warnings: list[dict] = []
+        self._path: str | None = None
+        self._orig_bytes: bytes | None = bytes(data) if incremental else None
+        self._local_original_fonts: dict[str, bytes] = {}
         with LOCK:
             try:
-                self._doc = pymupdf.open(stream=data, filetype="pdf")
+                if incremental:
+                    import tempfile
+
+                    handle, self._path = tempfile.mkstemp(prefix="swm-edit-", suffix=".pdf")
+                    with os.fdopen(handle, "wb") as out:
+                        out.write(data)
+                    self._doc = pymupdf.open(self._path)
+                else:
+                    self._doc = pymupdf.open(stream=data, filetype="pdf")
             except Exception as exc:  # FileDataError, RuntimeError, ...
+                self._doc = None
+                self.close()
                 raise errors.EngineError(
                     errors.PDF_CORRUPT, "The PDF could not be opened"
                 ) from exc
             if self._doc.needs_pass or self._doc.is_encrypted:
-                self._doc.close()
+                self.close()
                 raise errors.EngineError(
                     errors.PDF_ENCRYPTED, "The PDF is password-protected and cannot be edited"
                 )
             if self._doc.page_count < 1:
-                self._doc.close()
+                self.close()
                 raise errors.EngineError(errors.PDF_CORRUPT, "The PDF has no pages")
             if self._doc.is_repaired:
                 # A truncated file is still readable (MuPDF rebuilt the xref):
@@ -148,6 +232,12 @@ class Doc:
             if self._doc is not None:
                 self._doc.close()
                 self._doc = None
+            if self._path is not None:
+                try:
+                    os.unlink(self._path)
+                except OSError:
+                    pass
+                self._path = None
 
     @property
     def page_count(self) -> int:
@@ -156,6 +246,40 @@ class Doc:
     @property
     def is_repaired(self) -> bool:
         return bool(self._doc.is_repaired)
+
+    # -- original fonts (2026-11-27) ----------------------------------------
+    def original_font_path(self, index: int, font_name: str) -> str | None:
+        """The `orig:` path of the font program behind `font_name` on page
+        `index`, or None when it cannot be reused (not embedded, not
+        TrueType/OpenType, ambiguous name, unreadable)."""
+        wanted = _strip_subset(font_name or "")
+        if not wanted or wanted.startswith("SWM"):
+            return None
+        with LOCK:
+            page = self._doc[index]
+            xrefs = {
+                int(entry[0])
+                for entry in page.get_fonts(full=True)
+                if _strip_subset(str(entry[3])) == wanted and str(entry[2]) != "Type3"
+            }
+            if len(xrefs) != 1:
+                return None  # not found, or two fonts share the name
+            try:
+                _name, ext, _type, program = self._doc.extract_font(xrefs.pop())
+            except Exception:  # noqa: BLE001 - a broken font object
+                return None
+            if not program or str(ext).lower() not in REUSABLE_FONT_EXTS:
+                return None
+            raw = bytes(program)
+            path = register_original_font(raw)
+            try:
+                _font(path)
+            except Exception:  # noqa: BLE001 - MuPDF cannot load it as a font
+                _ORIGINAL_FONTS.pop(path, None)
+                return None
+            # Pin on this Doc so global cache eviction cannot drop it before write_text().
+            self._local_original_fonts[path] = raw
+            return path
 
     # -- inspection -------------------------------------------------------
 
@@ -192,8 +316,12 @@ class Doc:
             page = self._doc[index]
             raw = page.get_text("rawdict", flags=_RAWDICT_FLAGS)
             font_types: dict[str, str] = {}
+            font_entries: dict[str, dict[int, tuple[str, bool]]] = {}
             for entry in page.get_fonts(full=True):
                 # (xref, ext, type, basefont, name, encoding, referencer)
+                base = str(entry[3])
+                font_entries.setdefault(_name_key(_strip_subset(base)), {})[int(entry[0])] = (
+                    str(entry[2]), _strip_subset(base) != base)
                 font_types[_strip_subset(entry[3])] = str(entry[2])
             crop = page.cropbox
             info_scanned = False
@@ -266,7 +394,41 @@ class Doc:
                 has_text=has_text,
                 scanned=info_scanned,
                 font_types=font_types,
+                native_fonts=self._native_fonts(blocks, font_entries),
             )
+
+    def _font_program(self, xref: int) -> tuple[bytes | None, int]:
+        """The embedded font file (None: not embedded) and its glyph count."""
+        _name, _ext, _type, program = self._doc.extract_font(xref)
+        if not program:
+            return None, 0
+        try:
+            return bytes(program), int(pymupdf.Font(fontbuffer=program).glyph_count)
+        except Exception:  # noqa: BLE001 - MuPDF cannot load it: nothing unseen is trusted
+            return bytes(program), 0
+
+    def _native_fonts(self, blocks: list, entries: dict[str, dict[int, tuple[str, bool]]]) -> dict[str, list]:
+        from app.config import settings
+
+        if not getattr(settings, "editor_reuse_original_fonts", True):
+            return {}
+        seen: dict[str, dict] = {}
+        for block in blocks:
+            for line in block.lines:
+                for span in line.spans:
+                    if not span.synthetic:
+                        entry = seen.setdefault(span.font, {"chars": set(), "metrics": (span.ascender, span.descender)})
+                        entry["chars"].update(ch.c for ch in span.chars if ch.c not in IGNORABLE)
+        out: dict[str, list] = {}
+        for name, entry in seen.items():
+            found = entries.get(_name_key(name), {})
+            # Two subsets of one name: which of them drew what is not known.
+            chars = "".join(sorted(entry["chars"])) if len(found) == 1 else ""
+            fonts = [native_fonts.load(self._doc, xref, name, kind, chars, entry["metrics"],
+                                       lambda xref=xref: self._font_program(xref), subset=subset)
+                     for xref, (kind, subset) in found.items()]
+            out[name] = [font for font in fonts if font is not None]
+        return out
 
     def glyph_origins(self, index: int) -> dict[tuple[str, str], list[tuple[float, float]]]:
         """{(char, font name without subset prefix): [origin, ...]} of every
@@ -491,7 +653,17 @@ class Doc:
                     while alias in taken:
                         n += 1
                         alias = f"{base}n{n}"
-                    page.insert_font(fontname=alias, fontfile=path)
+                    if path.startswith(native_fonts.PREFIX):
+                        # A stand-in while drawing; the entry is pointed at the
+                        # document's font below, once everything is written.
+                        page.insert_font(fontname=alias, fontfile=str(EMBEDDED_FONT_FILES["LiberationSans"]))
+                    elif path.startswith(ORIGINAL_PREFIX):
+                        font_buf = self._local_original_fonts.get(path) or _ORIGINAL_FONTS.get(path)
+                        if font_buf is None:
+                            raise KeyError(f"Original font buffer missing for {path}")
+                        page.insert_font(fontname=alias, fontbuffer=font_buf)
+                    else:
+                        page.insert_font(fontname=alias, fontfile=path)
                     aliases[path] = alias
                     taken.add(alias)
                 before = page.get_contents()
@@ -502,12 +674,48 @@ class Doc:
                     fontsize=fragment["size"],
                     color=tuple(fragment["color"]),
                 )
+                if path.startswith(native_fonts.PREFIX):
+                    self._show_native(page, before, fragment)
                 if number in anchor_ops:
                     after = page.get_contents()
                     if after and after[-1] not in before:
                         snippets[number] = int(after[-1])
+            for path, alias in aliases.items():
+                if path.startswith(native_fonts.PREFIX):
+                    self._alias_native(page, alias, native_fonts.get(path))
             if snippets:
                 self._splice(index, fragments, units, anchor_ops, snippets)
+
+    # -- the document's own fonts (`native_fonts`) ------------------------------------
+
+    def _alias_native(self, page, alias: str, font: "native_fonts.NativeFont") -> None:
+        """Point the page's font resource `alias` at the font object that is
+        already in the file, wherever that entry lives: the page's own
+        resources, inherited ones, or a dictionary of its own."""
+        holder = page.xref
+        while self._doc.xref_get_key(holder, "Resources")[0] == "null":
+            holder = int(self._doc.xref_get_key(holder, "Parent")[1].split()[0])
+        path = ""
+        for key in ("Resources", "Font"):
+            path = f"{path}/{key}" if path else key
+            kind, value = self._doc.xref_get_key(holder, path)
+            if kind == "xref":
+                holder, path = int(value.split()[0]), ""
+        path = f"{path}/{alias}" if path else alias
+        if self._doc.xref_get_key(holder, path)[0] != "xref":
+            raise KeyError(f"No font entry {alias}")
+        self._doc.xref_set_key(holder, path, f"{font.xref} 0 R")
+
+    def _show_native(self, page, before: list[int], fragment: dict) -> None:
+        """PyMuPDF has written the text operator with the wrong font's codes
+        (place, size and colour are right): put in this font's."""
+        xref = next(x for x in reversed(page.get_contents()) if x not in before)
+        show = native_fonts.get(fragment["font_path"]).show(
+            fragment["text"], float(fragment["size"]), fragment.get("advances"))
+        data, count = _SHOW.subn(lambda _match: show, self._doc.xref_stream(xref))
+        if count != 1:
+            raise ValueError("unexpected text operator")
+        self._doc.update_stream(xref, data)
 
     # -- QA 2026-09-30 defect 1: new text in content order -------------------------
 
@@ -983,10 +1191,15 @@ class Doc:
 
     def set_page_ids(self, uids: list[str]) -> None:
         """`/SWMPageId (pg_...)` in every page dictionary ([S4]): the stable id
-        travels inside the file, readable by any PDF library."""
+        travels inside the file, readable by any PDF library. Skips pages that
+        already carry the exact id so incremental saves do not dirty them."""
         with LOCK:
             for index, uid in enumerate(uids):
-                self._doc.xref_set_key(self._doc[index].xref, "SWMPageId", f"({uid})")
+                xref = self._doc[index].xref
+                kind, existing = self._doc.xref_get_key(xref, "SWMPageId")
+                if kind == "string" and existing == uid:
+                    continue
+                self._doc.xref_set_key(xref, "SWMPageId", f"({uid})")
 
     def page_ids(self) -> list[str | None]:
         with LOCK:
@@ -1270,12 +1483,47 @@ class Doc:
         with LOCK:
             self._doc.bake(annots=False, widgets=True)
 
-    def save(self, *, subset_fonts: bool) -> bytes:
+    def save(self, *, subset_fonts: bool, incremental: bool = False) -> bytes:
+        """The edited document as bytes.
+
+        incremental (2026-11-27): append the changes after the ORIGINAL bytes
+        (an "incremental update", the way signing tools do) instead of
+        rebuilding the file. Runs BEFORE `subset_fonts()` so existing font
+        streams and original objects are never rewritten. Falls back to a full
+        rewrite only when MuPDF repaired the file, cannot save incrementally,
+        or the increment would bloat the file unreasonably."""
         with LOCK:
+            if incremental and self._path is not None and not self._doc.is_repaired:
+                try:
+                    self.repair_tounicode()
+                    if self._doc.can_save_incrementally():
+                        orig_len = len(self._orig_bytes) if self._orig_bytes is not None else os.path.getsize(self._path)
+                        self._doc.saveIncr()
+                        with open(self._path, "rb") as handle:
+                            inc_bytes = handle.read()
+                        prefix_ok = (
+                            self._orig_bytes is None
+                            or inc_bytes[:orig_len] == self._orig_bytes
+                        )
+                        size_ok = len(inc_bytes) <= max(orig_len + 512 * 1024, int(orig_len * 1.5))
+                        if prefix_ok and size_ok:
+                            return inc_bytes
+                        logger.info(
+                            "incremental save fallback (prefix_ok=%s, orig=%d, inc=%d); rewriting",
+                            prefix_ok, orig_len, len(inc_bytes),
+                        )
+                except Exception:  # noqa: BLE001 - fall back to a full save
+                    logger.warning("incremental save failed; writing the whole file", exc_info=True)
             if subset_fonts:
                 self._doc.subset_fonts()
             self.repair_tounicode()
             return self._doc.tobytes(garbage=3, deflate=True)
+
+    def stamp_modified(self) -> None:
+        """Say when this document was changed (now) and keep the rest of what
+        it says about itself, in both of its copies (`pdf_metadata`)."""
+        with LOCK:
+            write_info(self._doc, pdf_metadata.revised(read_info(self._doc)))
 
     def repair_tounicode(self) -> int:
         """Every font's ToUnicode CMap that is not valid UTF-16BE is written
@@ -1321,6 +1569,11 @@ class Doc:
                 return out.tobytes(garbage=3, deflate=True)
             finally:
                 out.close()
+
+
+def _name_key(name: str) -> str:
+    """One font, two spellings: the PDF says `Carlito Regular`, the program `Carlito-Regular`."""
+    return "".join(ch for ch in name.lower() if ch.isalnum())
 
 
 def _strip_subset(name: str) -> str:

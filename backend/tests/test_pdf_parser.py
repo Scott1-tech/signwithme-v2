@@ -46,6 +46,47 @@ def test_hash_is_stable():
     assert sha256_bytes(b"abc") != sha256_bytes(b"abd")
 
 
+def test_page_cache_reuses_only_unchanged_pages_of_the_same_contract_and_schema(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from reportlab.pdfgen.canvas import Canvas
+
+    def document(name, first):
+        path = str(tmp_path / name)
+        pdf = Canvas(path)
+        for value in (first, "Unchanged page"):
+            pdf.drawString(72, 700, value)
+            pdf.showPage()
+        pdf.save()
+        return path
+
+    original = document("original.pdf", "Original text")
+    edited = document("edited.pdf", "Revised text")
+    parser = PdfParser()
+    reads = []
+
+    def fields(page, page_schema, page_number, widgets):
+        reads.append(page_number)
+        return {str(page_number): {"value": page.extract_text()}}
+
+    monkeypatch.setattr(parser, "_page_fields", fields)
+    schema = {"pages": [{"page_number": 1}, {"page_number": 2}]}
+    contract = uuid4()
+    parser.cache_source(original, "v1", schema, namespace=contract)
+    first = parser.extract(original, schema)
+    first["2"]["value"] = "Client-side change"
+    parser.cache_source(edited, "v2", schema, namespace=contract, page_hashes={2: "v1"})
+    second = parser.extract(edited, schema)
+    assert reads == [1, 2, 1]
+    assert [second[str(i)]["value"] for i in (1, 2)] == ["Revised text", "Unchanged page"]
+
+    for new_contract, new_schema in ((uuid4(), schema), (contract, {**schema, "schema_version": 2})):
+        reads.clear()
+        parser.cache_source(edited, "v2", new_schema, namespace=new_contract, page_hashes={2: "v1"})
+        assert parser.extract(edited, new_schema) == second
+        assert reads == [1, 2]
+
+
 def test_a_digital_pdf_is_not_flagged_for_ocr(filled_contract_path):
     report = PdfParser().analyze_text_layer(filled_contract_path)
     assert report.needs_ocr is False

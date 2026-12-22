@@ -162,7 +162,7 @@ def _(page, mock: MockApi) -> None:
     equals(page.locator('[data-testid="form-field"]').count(), 6, "six boxes on the page")
     equals(page.locator('[data-testid="workspace"]').get_attribute("data-session"), "edit", "the session started")
     # A click (no drag) makes a field of the usual size, centred there.
-    draw(page, "field-checkbox", 470, 560, 470, 560)
+    draw(page, "field-checkbox", 150, 530, 150, 530)
     ops = wait_field_ops(page, doc, lambda ops: len(ops) == 7)
     rect = ops[-1]["field"]["rect"]
     equals((rect["w_pt"], rect["h_pt"]), (14, 14), "a click = a 14 pt checkbox")
@@ -308,7 +308,8 @@ def _(page, mock: MockApi) -> None:
 def _(page, mock: MockApi) -> None:
     doc = install(mock, fields=seeded_fields())
     open_doc(page, mock)
-    page.wait_for_selector('[data-testid="field-layer-1"]', timeout=10000)
+    arm(page, "select")  # fill mode is Select's; the Edit page starts on Text
+    page.wait_for_selector('[data-testid="field-layer-1"][data-mode="fill"]', timeout=10000)
     equals(page.locator('[data-testid="field-layer-1"]').get_attribute("data-mode"), "fill", "Select = fill mode")
     names = page.locator('[data-testid="form-field"]').evaluate_all("(els) => els.map((e) => e.dataset.name)")
     equals(sorted(names), sorted(["Carrier Name", "agree", "locked_ref", "shift", "shift"]), "drawn, the hidden one not")
@@ -361,6 +362,7 @@ def _(page, mock: MockApi) -> None:
     ]
     doc = install(mock, fields=fields)
     open_doc(page, mock)
+    arm(page, "select")  # fill mode is Select's; the Edit page starts on Text
     page.wait_for_selector('[data-testid="field-layer-1"][data-mode="fill"]', timeout=10000)
     name = page.locator('[data-testid="form-field"][data-name="name"] [data-testid="field-input"]')
     # Cyrillic: said at once, nothing sent -- not even a draft.
@@ -401,8 +403,10 @@ def _(page, mock: MockApi) -> None:
     doc = install(mock, fields=[field_out("mc_number", "text", P1, (300, 360, 160, 18))],
                   can_edit=False, reason="not_permitted", can_fill=True)
     open_doc(page, mock)
+    arm(page, "select")  # fill mode is Select's; the Edit page starts on Text
     page.wait_for_selector('[data-testid="field-layer-1"][data-mode="fill"]', timeout=10000)
-    equals(page.locator('[data-testid="editor-edit-pdf"]').count(), 0, "no Edit PDF for the contractor")
+    equals(page.locator('[data-testid="editor-edit-pdf"], [data-testid="editor-edit"]').count(), 0,
+           "no Edit PDF for the contractor")
     page.locator('[data-testid="toolgroup-forms-toggle"]').click()
     tool = page.locator('[data-testid="tool-field-text"]')
     tool.wait_for(state="visible")

@@ -46,6 +46,23 @@ class Settings(BaseSettings):
     # Uploads
     max_upload_bytes: int = 50 * 1024 * 1024
 
+    # PDF editor (2026-11-27).
+    # Draw edited text in the document's own font when it has every glyph
+    # (otherwise the metric-compatible substitute, as before).
+    editor_reuse_original_fonts: bool = True
+    # Save edits as an incremental update: the changes are appended after the
+    # version's bytes instead of rewriting the file. OFF by default
+    # (2026-12-01): what an appended revision replaces -- an old form or link
+    # value, e.g. an SSN that was corrected -- stays recoverable inside the
+    # PDF, and a text edit is rewritten in full anyway (MuPDF cannot save it
+    # incrementally). The original upload is not at risk either way: it is
+    # kept as version 1 and every save writes a NEW version file. Turn it on
+    # only when a digital signature inside the PDF must stay valid.
+    # Redactions, image removals and page insert/delete/move always rewrite.
+    editor_incremental_save: bool = False
+    # Per-API-worker memory budget for opened draft documents (MB).
+    draft_cache_max_mb: int = 150
+
     # Login throttling
     login_max_attempts: int = 8
     login_lockout_seconds: int = 900
@@ -66,7 +83,7 @@ class Settings(BaseSettings):
     # Share-for-fill links (EDITOR-V2-PLAN §8, §11 Q4: LAN only, fill only).
     # The link handed out is `<share_base_url>/s#t=<token>` -- the token rides
     # in the fragment, which a browser never sends in a request or a Referer.
-    share_base_url: str = "http://10.31.0.58:5173"
+    share_base_url: str = "http://10.31.0.58:5173"  # == LAN_SHARE_BASE_URL; set SHARE_BASE_URL
     # Public share endpoints answer only a peer address inside these networks
     # (`request.client.host`; X-Forwarded-For is deliberately ignored).
     share_allowed_cidrs: str = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8"
@@ -94,6 +111,9 @@ class Settings(BaseSettings):
         return f"{scheme}://{self.minio_endpoint}"
 
 
+# The development LAN address share_base_url defaults to (warned about below).
+LAN_SHARE_BASE_URL = "http://10.31.0.58:5173"
+
 DEFAULT_SECRETS = {"change-me-in-production", "change-me-to-a-long-random-string", ""}
 # The value .env.example ships for PII_ENCRYPTION_KEY. It is public (it is in
 # the repository), so encrypting SSNs with it is the same as not encrypting.
@@ -119,6 +139,22 @@ def get_settings() -> Settings:
             "PII_ENCRYPTION_KEY is still the example value. Generate one with: "
             'python -c "import secrets; print(secrets.token_urlsafe(48))"'
         )
+    if not loaded.debug:
+        import logging
+
+        log = logging.getLogger("app.config")
+        if not loaded.pii_encryption_key:
+            log.warning(
+                "PII_ENCRYPTION_KEY is unset, so SSNs/EINs are encrypted with JWT_SECRET. "
+                "Set PII_ENCRYPTION_KEY to the CURRENT JWT_SECRET value (existing data stays "
+                "readable), then rotate JWT_SECRET on its own."
+            )
+        if loaded.share_base_url == LAN_SHARE_BASE_URL:
+            log.warning(
+                "SHARE_BASE_URL is still the development LAN address %s; share links "
+                "will not open anywhere else. Set it to this server's public URL.",
+                LAN_SHARE_BASE_URL,
+            )
     return loaded
 
 

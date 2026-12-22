@@ -23,6 +23,7 @@ from app.core.security import (
     get_current_user,
     hash_password,
     require_role,
+    revoke_tokens,
     verify_password,
 )
 from app.core.throttle import login_email_throttle, login_throttle
@@ -123,8 +124,20 @@ def change_password(
     if payload.new_password == payload.current_password:
         raise ValidationError("The new password must be different from the current one")
     user.password_hash = hash_password(payload.new_password)
+    # Every other session (a stolen token included) ends here; this one
+    # carries on with the fresh token returned below.
+    revoke_tokens(user)
     db.commit()
-    return {"changed": True}
+    db.refresh(user)
+    return {"changed": True, "access_token": create_access_token(user), "token_type": "bearer"}
+
+
+@router.post("/me/sign-out-everywhere")
+def sign_out_everywhere(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """End every session of this account, the calling one included."""
+    revoke_tokens(user)
+    db.commit()
+    return {"signed_out": True}
 
 
 # --------------------------------------------------------------------------

@@ -135,6 +135,6 @@ def override_permits_signing(contract) -> bool:
     SUBSET of those the reviewer accepted (FMCSA included). Fewer issues (one got
     corrected) is fine; a new one -- a different missing field, inconsistency
     type or FMCSA rule surfacing after a re-run or re-parse -- is not."""
-    if not getattr(contract, "review_override", False):
+    if not getattr(contract, "review_override", False) or contract.review_status != "approved":
         return False
-    return not override_new_issues(contract)
+    return bool(critical_issue_keys(contract.comparison_result)) and not override_new_issues(contract)

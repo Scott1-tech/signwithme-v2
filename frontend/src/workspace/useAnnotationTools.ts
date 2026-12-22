@@ -1163,7 +1163,11 @@ export function useAnnotationTools({
       // A key pressed on the toolbar (Enter on a tool, an arrow between tools)
       // or inside a dialog / pop-over belongs to that control, not to the
       // selected annotation.
-      if (target?.closest?.('[role="toolbar"], [role="listbox"], .modal')) return;
+      // Sejda: Delete removes the selected object even right after its tool
+      // button was clicked (focus still on that button).
+      const deleteKey = event.key === 'Delete' || event.key === 'Backspace';
+      if (target?.closest?.('[role="listbox"], .modal')) return;
+      if (target?.closest?.('[role="toolbar"]') && !(deleteKey && target.tagName === 'BUTTON')) return;
 
       const current = store.get(selectedId);
       if (!current) {

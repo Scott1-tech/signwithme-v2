@@ -1,0 +1,6 @@
+*.sh text eol=lf
+
+# Preserve the exact upstream license bytes recorded in the font manifest.
+backend/app/assets/fonts/**/*.txt -text
+backend/app/assets/fonts/**/LICENSE -text
+backend/app/assets/fonts/**/COPYING -text

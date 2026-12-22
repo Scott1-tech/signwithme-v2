@@ -1,3 +1,4 @@
+import { FloatAbove } from '../text/FloatAbove';
 import {
   Fragment,
   type ReactNode,
@@ -157,6 +158,7 @@ const toggleKey = (menu: ToolMenu) => `menu:${menu}:toggle`;
  */
 
 interface Props {
+  simpleEditing?: boolean;
   /** The document column the panel floats in (`.workspace__stage`). */
   stageRef: RefObject<HTMLElement>;
   tools: readonly ToolDefinition[];
@@ -183,6 +185,7 @@ interface Props {
 const MORE_FALLBACK_PX = 84;
 
 export function FloatingToolbar({
+  simpleEditing = false,
   stageRef,
   tools,
   toolId,
@@ -192,6 +195,11 @@ export function FloatingToolbar({
   menuExtras,
   onlyGroups,
 }: Props) {
+  // Sejda: ONE row with every tool (drop-downs for the families) -- no
+  // «All tools / Fewer tools» switch. On the Edit page the formatting groups
+  // stay out of the row while nothing is selected: the selected text's own
+  // toolbar floats over it.
+  const basics = simpleEditing;
   const panelRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLSpanElement>(null);
@@ -204,8 +212,20 @@ export function FloatingToolbar({
   /** The property groups that apply right now (W4: `stroke` / `fill` come and go). */
   const groups = useMemo(() => {
     const all = propertyGroupsFor(properties.kind, Boolean(properties.editor));
+    // Sejda: a selected object's formatting floats over it (`floatGroups`), never in the row.
+    if (basics) return all.filter((id) => id === 'history');
     return onlyGroups ? all.filter((id) => onlyGroups.includes(id)) : all;
-  }, [properties.kind, properties.editor, onlyGroups]);
+  }, [properties.kind, properties.editor, properties.hasSelection, onlyGroups, basics, toolId]);
+  /** The selected object's own toolbar, floating above it (Edit page). */
+  const floatGroups = useMemo(() => {
+    if (!basics) return [];
+    // Nothing selected: the armed tool's own look (for the next object), except
+    // for the tools whose object has its own toolbar (text) or none (Select).
+    if (!properties.hasSelection && (toolId === 'edit-text' || toolId === 'select')) return [];
+    return propertyGroupsFor(properties.kind, Boolean(properties.editor)).filter(
+      (id) => id !== 'history' && (!onlyGroups || onlyGroups.includes(id)),
+    );
+  }, [basics, properties.hasSelection, properties.kind, properties.editor, onlyGroups, toolId]);
   const floating = useFloatingPanel(stageRef, panelRef);
   const { placement, dragPosition, narrow, stageSize } = floating;
 
@@ -358,6 +378,7 @@ export function FloatingToolbar({
     setVisibleCount((current) => (current === fit ? current : fit));
   }, [
     compact,
+    basics,
     tools.length,
     inlineProps,
     mode,
@@ -415,7 +436,7 @@ export function FloatingToolbar({
       else items.push({ type: 'menu', menu: tool.menu, tools: [tool] });
     });
     return items;
-  }, [tools, menuExtras]);
+  }, [tools]);
 
   /** The member each drop-down shows (and its main half arms): the one used last. */
   const [lastInMenu, setLastInMenu] = useState<Partial<Record<ToolMenu, ToolId>>>({});
@@ -717,6 +738,7 @@ export function FloatingToolbar({
       className={classes}
       style={style}
       data-testid="editor-toolbar"
+      data-basics={basics || undefined}
       data-mode={mode}
       data-orientation={vertical ? 'vertical' : 'horizontal'}
       data-edge={vertical ? (placement.edge ?? 'left') : undefined}
@@ -1010,6 +1032,24 @@ export function FloatingToolbar({
 
       {shownGroups.length > 0 && (
         <PropertiesBar groups={shownGroups} {...properties} />
+      )}
+
+      {floatGroups.length > 0 && !(openMenu && !properties.hasSelection) && (
+        <FloatAbove
+          anchor={properties.hasSelection ? ".swm-ann.is-selected, .swm-ann[data-selected='true']" : '[data-testid="editor-toolbar"]'}
+          below={!properties.hasSelection}
+          gap={properties.hasSelection ? 12 : 4}
+          testId={properties.hasSelection ? 'object-toolbar-float' : 'tool-options-float'}
+        >
+          <div
+            className="ws-object-toolbar"
+            role="toolbar"
+            aria-label={properties.hasSelection ? 'Selected object' : 'Options of the armed tool'}
+            data-testid={properties.hasSelection ? 'object-toolbar' : 'tool-options'}
+          >
+            <PropertiesBar groups={floatGroups} {...properties} />
+          </div>
+        </FloatAbove>
       )}
 
       {overflowGroups.length > 0 && (

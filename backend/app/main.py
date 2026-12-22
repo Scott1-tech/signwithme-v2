@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from app.api import (
     assets,
     auth,
+    auto_sign,
     contract_admin,
     contracts,
     dates,
@@ -23,6 +24,7 @@ from app.api import (
     share_public,
     signatures,
     templates,
+    tools,
     user_signatures,
 )
 from app.config import settings
@@ -42,7 +44,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Content-SHA256", "X-Page-Uids"],
+    expose_headers=["X-Content-SHA256", "X-Page-Uids", "X-Tool-Notes", "X-Tool-Filename"],
 )
 
 
@@ -178,6 +180,7 @@ def ready() -> dict:
 
 for module in (
     auth,
+    auto_sign,
     templates,
     contracts,
     contract_admin,
@@ -192,5 +195,6 @@ for module in (
     fonts,
     share,
     share_public,
+    tools,
 ):
     app.include_router(module.router)

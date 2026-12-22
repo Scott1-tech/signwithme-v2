@@ -1,0 +1,62 @@
+# Overrides for a production-size VM: Google Cloud e2-standard-2 (2 vCPU, 8 GB)
+# or anything similar. Use this INSTEAD of docker-compose.gcp.yml (that file is
+# for the 1 GB e2-micro free tier, where PDF work is CPU- and swap-bound and
+# the editor feels slow).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Limits total ~5.3 GB, leaving room for the OS page cache, which Postgres and
+# PDF reads both benefit from.
+
+services:
+  postgres:
+    command: >
+      postgres
+      -c shared_buffers=512MB
+      -c effective_cache_size=2GB
+      -c work_mem=16MB
+      -c maintenance_work_mem=128MB
+      -c max_connections=60
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  redis:
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    deploy:
+      resources:
+        limits:
+          memory: 160M
+
+  backend:
+    # Three workers: one slow PDF request (finalize, preview) no longer blocks
+    # everyone else. Each worker keeps its own draft cache (see
+    # DRAFT_CACHE_MAX_MB), so memory scales with the worker count.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "3"]
+    environment:
+      DRAFT_CACHE_MAX_MB: "150"
+    deploy:
+      resources:
+        limits:
+          memory: 2560M
+
+  worker:
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app
+      - worker
+      - --loglevel=info
+      - --concurrency=2
+      - --max-tasks-per-child=50
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  frontend:
+    deploy:
+      resources:
+        limits:
+          memory: 64M

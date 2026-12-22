@@ -142,13 +142,18 @@ def test_fmcsa_still_blocks_after_an_edit(api, contractor_token, admin_token, up
     assert contract.comparison_result["can_sign"] is False
     assert contract.review_override is False
 
+    review_url = f"/api/review/{uploaded_contract}"
+    plain = api.post(review_url, headers=auth(admin_token), json={"decision": "approved"})
+    assert plain.status_code == 409, plain.text
     approve = api.post(
         f"/api/review/{uploaded_contract}",
         headers=auth(admin_token),
         json={"decision": "approved", "notes": "override attempt after edit", "override_missing": True},
     )
-    assert approve.status_code == 409
-    assert approve.json()["details"]["reason"] == "override_not_allowed"
+    assert approve.status_code == 200, approve.text
+    updated = _contract(api, uploaded_contract)
+    assert updated.review_status == "approved"
+    assert "fmcsa:cdl_expired" in updated.review_override_fields
 
 
 def test_signing_is_blocked_until_re_approved(api, contractor_token, uploaded_contract):

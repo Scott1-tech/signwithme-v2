@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { api } from '../api/client';
+import { api, tokenStore } from '../api/client';
 
 /** Change your own password (POST /api/auth/me/password). */
 export function Account() {
@@ -9,6 +9,22 @@ export function Account() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  const signOutEverywhere = async () => {
+    if (!window.confirm('Sign out of every browser and device? You will need to sign in again.')) return;
+    setSessionError(null);
+    setSigningOut(true);
+    try {
+      await api.post('/api/auth/me/sign-out-everywhere', {});
+      tokenStore.clear();
+      window.location.replace('/login');
+    } catch (cause) {
+      setSessionError(cause instanceof Error ? cause.message : 'Could not sign out everywhere');
+      setSigningOut(false);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -20,7 +36,12 @@ export function Account() {
     }
     setBusy(true);
     try {
-      await api.post('/api/auth/me/password', { current_password: current, new_password: next });
+      const result = await api.post<{ changed: boolean; access_token?: string }>(
+        '/api/auth/me/password',
+        { current_password: current, new_password: next },
+      );
+      // The change ends every other session; this one continues on the new token.
+      if (result.access_token) tokenStore.set(result.access_token);
       setDone(true);
       setCurrent('');
       setNext('');
@@ -76,6 +97,23 @@ export function Account() {
           {busy ? 'Saving…' : 'Change password'}
         </button>
       </form>
+
+      <section className="card auth__card" style={{ marginTop: 16 }}>
+        <h2>Active sessions</h2>
+        <p style={{ margin: '0 0 12px', color: '#4b5563', fontSize: 14 }}>
+          End every active sign-in on all browsers and devices immediately.
+        </p>
+        {sessionError && <p className="alert alert--error">{sessionError}</p>}
+        <button
+          type="button"
+          className="button"
+          data-testid="sign-out-everywhere"
+          disabled={signingOut}
+          onClick={() => void signOutEverywhere()}
+        >
+          {signingOut ? 'Signing out…' : 'Sign out everywhere'}
+        </button>
+      </section>
     </div>
   );
 }

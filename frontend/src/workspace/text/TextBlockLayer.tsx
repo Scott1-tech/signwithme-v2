@@ -1,8 +1,8 @@
-import { memo, type CSSProperties, type ReactNode } from 'react';
+import { memo, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { FitMode } from '../../api/document';
-import { editorFontCss } from '../../lib/editorFonts';
-import { clientToLayerPt, frameLayerStyle, UNROTATED, type PageFrame } from '../../lib/viewport';
-import { lineTopFor, type BoxPt, type EditResult } from './textOps';
+import { clientToLayerPt, frameLayerStyle, unrotateVector, UNROTATED, type PageFrame } from '../../lib/viewport';
+import { liveFaceOf, livePartsOf, liveTop, partCss, NO_FONTS, type PageFonts } from './liveStyle';
+import type { BoxPt, EditResult } from './textOps';
 import { reasonText, type EditableBlock, type PageTextModel } from './useServerTextModel';
 
 /**
@@ -42,6 +42,8 @@ export interface OverflowNotice {
   linesOver: number;
   neededH: number | null;
   collision: boolean;
+  pageEdge: boolean;
+  fit: FitMode;
 }
 
 interface Props {
@@ -51,18 +53,31 @@ interface Props {
   frame?: PageFrame | null;
   model: PageTextModel | null;
   error: string | null;
+  onRetry: () => void;
   /** Blocks with an op in the draft (framed as edited). */
   editedBlocks: ReadonlySet<string>;
+  /** Where a moved block is now (its op's box): it is clicked and dragged there. */
+  movedTo?: ReadonlyMap<string, { x: number; y: number }>;
   openBlockId: string | null;
   pending: readonly PendingEdit[];
+  /** The page's own fonts, as the browser knows them. */
+  fonts?: PageFonts;
   overflow: readonly OverflowNotice[];
   /** The editor's own mask (until the page's preview without the block is painted). */
   openMask: { box: BoxPt; color: string } | null;
   onOpen: (block: EditableBlock, point: { x: number; y: number }, clicks: number) => void;
   onFit: (opId: string, fit: FitMode) => void;
   onKeepEditing: (block: EditableBlock) => void;
+  /**
+   * Sejda: press on a text and drag it -- the text moves (no «Move» mode).
+   * `dx`/`dy` in page points from where the press started; `end` on release.
+   */
+  onDrag?: (block: EditableBlock, dx: number, dy: number, phase: 'start' | 'move' | 'end') => void;
   children?: ReactNode;
 }
+
+/** A press that travels less than this (screen px) is a click, not a drag. */
+const DRAG_SLOP_PX = 4;
 
 /** A run of at least this many '_' in a row is a blank to fill in, not text to edit. */
 const BLANK_MIN_CHARS = 3;
@@ -121,16 +136,53 @@ export const TextBlockLayer = memo(function TextBlockLayer({
   frame = null,
   model,
   error,
+  onRetry,
   editedBlocks,
+  movedTo,
   openBlockId,
   pending,
+  fonts = NO_FONTS,
   overflow,
   openMask,
   onOpen,
   onFit,
   onKeepEditing,
+  onDrag,
   children,
 }: Props) {
+  /** A press that became a drag: the click that follows it opens nothing. */
+  const startDrag = (block: EditableBlock) => (event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (!onDrag || !block.editable || event.button !== 0) return;
+    const target = event.currentTarget;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const turn = frame?.rotation ?? 0;
+    let dragging = false;
+    const delta = (move: PointerEvent) => unrotateVector((move.clientX - startX) / scale, (move.clientY - startY) / scale, turn);
+    const onMove = (move: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < DRAG_SLOP_PX) return;
+        dragging = true;
+        target.dataset.dragged = 'true';
+        try { target.setPointerCapture(event.pointerId); } catch { /* released already */ }
+        onDrag(block, 0, 0, 'start');
+      }
+      const { x, y } = delta(move);
+      onDrag(block, x, y, 'move');
+    };
+    const onUp = (up: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!dragging) return;
+      const { x, y } = delta(up);
+      onDrag(block, x, y, 'end');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
   const px = (value: number) => value * scale;
   const boxStyle = (box: BoxPt): CSSProperties => ({
     left: px(box.x),
@@ -150,11 +202,22 @@ export const TextBlockLayer = memo(function TextBlockLayer({
       title={error ?? undefined}
       style={frameLayerStyle(frame, UNROTATED, scale)}
     >
+      {error && !model && (
+        <div className="tb-page-message" role="alert">
+          Could not load the text on page {pageNumber}. {error}{' '}
+          <button type="button" className="sj-btn" onClick={onRetry}>Retry</button>
+        </div>
+      )}
+      {model?.scanned && (
+        <p className="tb-page-message" role="status">
+          This page is a scanned image. Use Add text to type on it. To edit its existing words, upload a searchable PDF with OCR.
+        </p>
+      )}
       {pending.map(({ block, edit, mask }) => {
         const box = edit.box ?? block.bbox;
-        const style = { ...block.style, ...(edit.override ?? {}) };
-        const lineHeight = block.rowGap ?? 1.2 * style.size;
-        const top = lineTopFor(block.firstBaseline + (box.y - block.bbox.y), style.family, style.size, lineHeight);
+        const face = liveFaceOf(block, Math.max(0, block.charStyle[0] ?? 0), edit.override, fonts);
+        const lineHeight = block.rowGap ?? 1.2 * face.style.size;
+        const top = liveTop(face, block.firstBaseline + (box.y - block.bbox.y), lineHeight, scale);
         return (
           <div key={`pending-${block.id}`} className="tb-pending" data-testid="text-block-pending" data-block-id={block.id}>
             <div
@@ -167,17 +230,17 @@ export const TextBlockLayer = memo(function TextBlockLayer({
                 className="tb-pending__text"
                 style={{
                   left: px(box.x),
-                  top: px(top),
+                  top,
                   minWidth: px(box.w),
-                  fontFamily: editorFontCss(style.family),
-                  fontWeight: style.bold ? 700 : 400,
-                  fontStyle: style.italic ? 'italic' : 'normal',
-                  fontSize: px(style.size),
+                  ...face.css,
+                  fontSize: px(face.style.size),
                   lineHeight: `${px(lineHeight)}px`,
-                  color: style.color,
+                  color: face.style.color,
                 }}
               >
-                {edit.text}
+                {livePartsOf(block, edit.text).map((part, index) => (
+                  <span key={index} style={partCss(liveFaceOf(block, part.style, edit.override, fonts), scale)}>{part.text}</span>
+                ))}
               </div>
             )}
           </div>
@@ -219,11 +282,21 @@ export const TextBlockLayer = memo(function TextBlockLayer({
             data-size={block.style.size}
             aria-label={block.editable ? `Edit text: ${block.text}` : `Cannot edit: ${reasonText(block.reason)}`}
             aria-disabled={!block.editable}
-            title={block.editable ? 'Click to edit this text' : reasonText(block.reason)}
-            style={{ ...boxStyle(block.bbox), clipPath: clickableClip(block, scale) }}
-            onPointerDown={(event) => event.stopPropagation()}
+            title={block.editable ? 'Click to edit this text, drag to move it' : reasonText(block.reason)}
+            data-moved={movedTo?.has(block.id) ? 'true' : undefined}
+            style={(() => {
+              const at = movedTo?.get(block.id);
+              return at
+                ? boxStyle({ ...block.bbox, x: at.x, y: at.y })
+                : { ...boxStyle(block.bbox), clipPath: clickableClip(block, scale) };
+            })()}
+            onPointerDown={startDrag(block)}
             onClick={(event) => {
               event.stopPropagation();
+              if (event.currentTarget.dataset.dragged) {
+                delete event.currentTarget.dataset.dragged;
+                return;
+              }
               if (!block.editable || open) return;
               const layer = event.currentTarget.parentElement as HTMLElement;
               onOpen(block, clientToLayerPt(layer, event.clientX, event.clientY, frame, UNROTATED, scale), event.detail);
@@ -241,23 +314,32 @@ export const TextBlockLayer = memo(function TextBlockLayer({
               className="tb-overflow__panel"
               role="alertdialog"
               aria-label="Text does not fit"
-              style={{ left: px(notice.box.x), top: px(notice.box.y + zoneHeight) + 4 }}
+              style={{
+                left: Math.max(0, Math.min(px(notice.box.x), px(model?.width ?? 612) - 344)),
+                ...(px(notice.box.y + zoneHeight) + 120 > px(model?.height ?? 792)
+                  ? { bottom: Math.max(0, px((model?.height ?? 792) - notice.box.y)) + 4 }
+                  : { top: px(notice.box.y + zoneHeight) + 4 }),
+              }}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
             >
               <p className="tb-overflow__text" data-testid="text-overflow-message">
-                {notice.collision
+                {notice.pageEdge
+                  ? 'Some words would fall outside the page. Widen or move the box, or shorten the text.'
+                  : notice.collision
                   ? 'The new text would run into other text on the page.'
-                  : `Text overflows by ${notice.linesOver} line${notice.linesOver === 1 ? '' : 's'}.`}{' '}
-                Neighbouring text is never moved.
+                    : notice.fit === 'preserve'
+                      ? 'This edit needs more room. Shorten the text, widen its box, or choose a smaller size.'
+                      : notice.linesOver > 0 ? `Text overflows by ${notice.linesOver} line${notice.linesOver === 1 ? '' : 's'}.`
+                      : 'This edit needs more room.'}
               </p>
               <div className="tb-overflow__actions">
-                <button type="button" className="sj-btn" data-testid="text-overflow-shrink" onClick={() => onFit(notice.opId, 'shrink')}>
+                <button type="button" className="sj-btn" disabled={notice.fit === 'shrink'} data-testid="text-overflow-shrink" onClick={() => onFit(notice.opId, 'shrink')}>
                   Shrink to fit
                 </button>
-                <button type="button" className="sj-btn" data-testid="text-overflow-overlap" onClick={() => onFit(notice.opId, 'overflow')}>
+                {!notice.pageEdge && <button type="button" className="sj-btn" data-testid="text-overflow-overlap" onClick={() => onFit(notice.opId, 'overflow')}>
                   Allow overlap
-                </button>
+                </button>}
                 <button type="button" className="sj-btn sj-btn--primary" data-testid="text-overflow-keep" onClick={() => onKeepEditing(notice.block)}>
                   Keep editing
                 </button>

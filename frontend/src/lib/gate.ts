@@ -30,11 +30,15 @@ export function computeSigningGate(
   result: ComparisonResult | null,
 ): SigningGate {
   const override = readOverride(contract);
-  const overrideCovers = override.active;
-  // Approval is no longer required (owner decision). Only open critical issues
-  // still block signing, and an override is what lets them through.
-  const blocked = result?.can_sign === false && !overrideCovers;
-  const notApproved: boolean = false;
+  const keys = result ? [
+    ...result.missing_required.filter((item) => item.severity === 'critical').map((item) => item.field_id),
+    ...result.inconsistencies.filter((item) => item.severity === 'critical').map((item) => `inconsistency:${item.type || 'untyped'}`),
+    ...result.fmcsa_violations.filter((item) => item.severity === 'critical').map((item) => `fmcsa:${item.rule || 'untyped'}`),
+  ] : [];
+  const overrideCovers = override.active && keys.length > 0 && keys.every((key) => override.fields.includes(key));
+  const needsException = result?.can_sign === false || keys.length > 0;
+  const blocked = !result || (needsException && !overrideCovers);
+  const notApproved = needsException && contract?.review_status !== 'approved';
   const criticalIssues: CriticalIssue[] = result
     ? [...result.missing_required, ...result.inconsistencies, ...result.fmcsa_violations].filter(
         (issue) => issue.severity === 'critical',

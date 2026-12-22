@@ -77,7 +77,7 @@ export function ExportDialog({ count, hiddenOnScreen, unsavedEdits, busy, error,
         )}
         {unsavedEdits && (
           <p className="alert alert--warn" data-testid="export-unsaved-note">
-            Your unsaved edits are not in this file — Save changes first to include them.
+            This download uses the last applied version. Choose Apply changes to include your draft.
           </p>
         )}
         {error && (

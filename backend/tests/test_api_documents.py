@@ -27,6 +27,25 @@ def _login(api, email):
     return api.post("/api/auth/login", json={"email": email, "password": "password123"}).json()["access_token"]
 
 
+def test_text_fit_is_read_only_and_uses_pdf_layout(api, contractor_token, uploaded_contract):
+    uid = first_page_uid(api, contractor_token, uploaded_contract)
+    model = text_model(api, contractor_token, uploaded_contract, uid)
+    url = doc_url(uploaded_contract, f"/versions/1/pages/{uid}/text-fit")
+    headers = auth(contractor_token)
+    op = replace_op(model, "INDEPENDENT CONTRACTOR AGREEMENT", "TERMS", page_uid=uid, fit="preserve")
+    small = api.post(url, headers=headers, json={"ops": [op]})
+    assert small.status_code == 200, small.text
+    assert small.json()["fits"] and small.json()["font"] in {"editor", "original", "mixed"}
+    op["runs"][0]["text"] = "extended agreement " * 20
+    large = api.post(url, headers=headers, json={"ops": [op]})
+    assert large.status_code == 200
+    assert large.json()["fits"] is False
+    assert large.json()["code"] == "text_overflow" and large.json()["op_id"] == op["id"]
+    assert get_document(api, contractor_token, uploaded_contract)["draft"] is None
+    assert get_document(api, contractor_token, uploaded_contract)["current_version"]["version_no"] == 1
+    assert api.post(url, json={"ops": [op]}).status_code in (401, 403)
+
+
 @pytest.fixture
 def stranger_token(api):
     return _register(api, "stranger@example.com")

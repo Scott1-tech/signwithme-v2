@@ -254,33 +254,24 @@ def _(page, mock: MockApi):
 # 11-12  FMCSA is beyond an override
 # --------------------------------------------------------------------------
 
-@test("an_fmcsa_violation_removes_the_override_button")
+@test("an_fmcsa_violation_is_listed_in_the_override_box")
 def _(page, mock: MockApi):
     pending_with(mock, inconsistencies=(CDL,), violations=(fmcsa(),))
     open_decision(page, mock)
-    equals(page.locator('[data-testid="override-eligible"]').count(), 0, "no override box")
-    equals(override_button(page).count(), 0, "no override button")
-    plain = page.get_by_role("button", name="Approve for signing")
-    equals(plain.count(), 1, "the ordinary approve button is shown instead")
-    equals(plain.is_disabled(), True, "and it is disabled while can_sign is false")
-    equals(page.locator('[data-testid="notes-hint"]').count(), 0,
-           "no notes counter when no override is on offer")
+    equals(page.locator('[data-testid="override-eligible"]').count(), 1, "the override box is offered")
+    equals(page.locator('[data-testid="override-fmcsa"] li').count(), 1, "the violation is listed")
+    equals(page.locator('[data-testid="override-inconsistencies"] li').count(), 1, "and the inconsistency")
 
 
-@test("the_fmcsa_blocker_line_names_the_violation")
+@test("the_fmcsa_lines_name_each_violation")
 def _(page, mock: MockApi):
-    """One line per distinct violation: identical ones are de-duplicated."""
-    pending_with(mock, violations=(fmcsa(), fmcsa(), fmcsa(rule="hours_of_service",
-                                                          issue="Driver hours exceed the limit",
-                                                          page=7)))
+    pending_with(mock, violations=(fmcsa(), fmcsa(rule="hours_of_service",
+                                                  issue="Driver hours exceed the limit", page=7)))
     open_decision(page, mock)
-    blockers = page.locator('[data-testid="override-blocker"]')
-    equals(blockers.count(), 2, "three violations, two distinct lines")
-    text = page.locator('[data-testid="blocked-hint"]').inner_text()
-    contains(text, "Override is not available: FMCSA violation must be corrected first: "
-                   "CDL number is missing for the driver (page 1)", "first blocker")
-    contains(text, "Override is not available: FMCSA violation must be corrected first: "
-                   "Driver hours exceed the limit (page 7)", "second blocker")
+    text = page.locator('[data-testid="override-fmcsa"]').inner_text()
+    contains(text, "CDL number is missing for the driver", "first violation")
+    contains(text, "Driver hours exceed the limit", "second violation")
+    contains(text, "7", "with its page")
 
 
 # --------------------------------------------------------------------------

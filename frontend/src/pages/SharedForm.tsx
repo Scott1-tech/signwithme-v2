@@ -198,7 +198,7 @@ export function SharedForm() {
       try {
         const session = await sharePublicApi.session(token);
         const bytes = await sharePublicApi.file(token);
-        const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
+        const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false }).promise;
         loaded = doc;
         if (!live) return;
         setInfo(session);

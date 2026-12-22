@@ -49,7 +49,7 @@ export type EditorFontFamilyId =
   | 'DejaVuSans'
   | 'DejaVuSerif'
   | 'Amiri';
-export type FitMode = 'wrap' | 'shrink' | 'overflow';
+export type FitMode = 'preserve' | 'wrap' | 'shrink' | 'overflow';
 export type Align = 'left' | 'center' | 'right' | 'justify';
 
 export interface Rect {
@@ -478,6 +478,10 @@ export function isEditorUnavailable(cause: unknown): boolean {
 
 const base = (contractId: string) => `/api/contracts/${contractId}/document`;
 
+export type TextFitResult =
+  | { fits: true; font: 'original' | 'mixed' | 'editor' | 'none'; warnings: string[] }
+  | { fits: false; code: string; op_id?: string; reason?: string };
+
 export const documentApi = {
   get: (contractId: string) => api.get<DocumentOut>(base(contractId)),
   versions: (contractId: string) => api.get<VersionOut[]>(`${base(contractId)}/versions`),
@@ -487,6 +491,8 @@ export const documentApi = {
     api.get<PageOut[]>(`${base(contractId)}/versions/${versionNo}/pages`),
   pageText: (contractId: string, versionNo: number, pageUid: string, signal?: AbortSignal) =>
     api.get<TextModelOut>(`${base(contractId)}/versions/${versionNo}/pages/${pageUid}/text`, signal),
+  checkTextFit: (contractId: string, versionNo: number, pageUid: string, ops: ContentOp[], signal?: AbortSignal) =>
+    api.post<TextFitResult>(`${base(contractId)}/versions/${versionNo}/pages/${pageUid}/text-fit`, { ops }, signal),
 
   markup: (contractId: string) => api.get<MarkupOut>(`${base(contractId)}/markup`),
   saveMarkup: (contractId: string, revision: number, elements: MarkupElement[]) =>

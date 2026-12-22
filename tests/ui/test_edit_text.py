@@ -340,6 +340,8 @@ def layer_pages(page) -> list[int]:
 @test("the_text_layer_is_there_only_with_the_tool_and_only_in_the_window")
 def _(page, mock: MockApi) -> None:
     open_edit(page, mock, extra_pages=11)  # 12 pages
+    arm_tool(page, "select")  # the Edit page opens with Edit text armed
+    page.wait_for_timeout(150)
     equals(page.locator(".pdf-text-layer").count(), 0, "no text layer while Select is armed")
     page.keyboard.press("e")
     page.wait_for_timeout(100)

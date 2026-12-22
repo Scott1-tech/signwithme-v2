@@ -23,6 +23,7 @@ dist/
 *.pfx
 
 # Databases (real contract data / PII) and their backups
+backups/
 *.db
 *.db-journal
 *.db-wal

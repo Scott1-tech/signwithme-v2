@@ -37,6 +37,8 @@ DATE_ADDED = "date_added"
 # size only -- never the image.
 ANNOTATION_ASSET_ADDED = "annotation_asset_added"
 CONTRACT_FINALIZED = "contract_finalized"
+# Signed from the Auto sign page (written in addition to the usual entries).
+CONTRACT_AUTO_SIGNED = "contract_auto_signed"
 FINAL_DOWNLOADED = "final_downloaded"
 # Per-user reusable signature library (not tied to a contract).
 USER_SIGNATURE_SAVED = "user_signature_saved"

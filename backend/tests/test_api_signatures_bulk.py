@@ -249,7 +249,7 @@ def test_a_bad_image_rejects_the_whole_request(
 # -- 5. the signing gate ----------------------------------------------------
 
 
-def test_bulk_placement_is_refused_before_approval(
+def test_clean_contract_can_be_signed_before_review(
     api, contractor_token, admin_token, ready_template, filled_contract_bytes, signature_data_url
 ):
     contract = api.post(
@@ -262,8 +262,9 @@ def test_bulk_placement_is_refused_before_approval(
     response = _bulk(
         api, contractor_token, contract_id, signature_data_url, ["p1_contractor_signature"]
     )
-    assert response.status_code == 409, response.text
-    assert _rows(api, contract_id) == []
+    assert response.status_code == 200, response.text
+    assert [item["field_id"] for item in response.json()["placed"]] == ["p1_contractor_signature"]
+    assert len(_rows(api, contract_id)) == 1
 
 
 def test_bulk_placement_is_refused_on_a_finalised_contract(

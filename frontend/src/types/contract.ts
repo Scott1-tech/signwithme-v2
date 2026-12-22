@@ -86,7 +86,7 @@ export interface ReviewOverride {
 /** Normalises the optional override trio to `false / null / []`. */
 export function readOverride(contract: ContractDetail | null | undefined): ReviewOverride {
   return {
-    active: contract?.review_override ?? false,
+    active: contract?.review_status === 'approved' && contract.review_override === true,
     reason: contract?.review_override_reason ?? null,
     fields: contract?.review_override_fields ?? [],
   };

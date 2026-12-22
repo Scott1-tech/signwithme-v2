@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _docmock import Line, enable_document, seeded_draft, wait_until  # noqa: E402
 from _harness import (  # noqa: E402
+    start_editing,
     BASE,
     MockApi,
     Registry,
@@ -81,7 +82,7 @@ def open_doc(page, mock: MockApi, seed: dict[str, str] | None = None, panel: str
 
 
 def start(page) -> None:
-    page.locator('[data-testid="editor-edit-pdf"]').click()
+    start_editing(page)
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=10000)
     status(page, "saved")
 
@@ -112,22 +113,27 @@ def real_puts(doc) -> list:
 def _(page, mock: MockApi) -> None:
     doc = install(mock)
     open_doc(page, mock)
-    button = page.locator('[data-testid="editor-edit-pdf"]')
-    equals(button.count(), 1, "Edit PDF in the top bar")
-    truthy(button.is_enabled(), "enabled for an admin")
-    equals(page.locator('[data-testid="editor-save"]').count(), 0, "no Save before the session")
+    # Sejda: no «Edit PDF» step on the Edit page -- one «Apply changes»,
+    # off until something is changed (the first change starts the draft).
+    equals(page.locator('[data-testid="editor-edit-pdf"], [data-testid="editor-edit"]').count(), 0,
+           "no Edit PDF on the Edit page")
+    apply = page.locator('[data-testid="editor-save"]')
+    equals(apply.count(), 1, "Apply changes in the top bar")
+    truthy(apply.is_disabled(), "off: nothing to apply yet")
+    equals(len(doc.draft_posts), 0, "no draft before a change")
     # A finalised contract: off, and why.
     doc.capabilities = {"can_edit": False, "can_edit_markup": False, "reason": "contract_completed"}
     page.reload()
     page.wait_for_selector('[data-testid="workspace"][data-editor="ready"]', timeout=15000)
-    truthy(page.locator('[data-testid="editor-edit-pdf"]').is_disabled(), "off on a finalised contract")
-    contains(page.locator('[data-testid="editor-edit-pdf-reason"]').inner_text(), "finalised", "with the reason")
+    truthy(page.locator('[data-testid="editor-edit"]').is_disabled(), "off on a finalised contract")
+    contains(page.locator('.sj-topbar__reason').inner_text().lower(), "finalised", "with the reason")
     # A contractor who may not edit the content (Q2): no button at all.
     doc.capabilities = {"can_edit": False, "can_edit_markup": True, "reason": "not_permitted"}
     page.reload()
     page.wait_for_selector('[data-testid="workspace"][data-editor="ready"]', timeout=15000)
     page.wait_for_timeout(300)
-    equals(page.locator('[data-testid="editor-edit-pdf"]').count(), 0, "not offered to a contractor")
+    equals(page.locator('[data-testid="editor-edit-pdf"], [data-testid="editor-edit"], [data-testid="editor-save"]').count(), 0,
+           "not offered to a contractor")
     equals(page.locator('[data-testid="editor-session"]').count(), 0, "no session group at all")
     clean(mock)
 
@@ -142,7 +148,7 @@ def _(page, mock: MockApi) -> None:
     equals(body["base_version_no"], 1, "on the current version")
     truthy(re.fullmatch(r"[A-Za-z0-9_-]{8,64}", body["client_session_id"] or ""), f"a session id ({body})")
     truthy("take_over" not in body, "no take-over on a fresh start")
-    equals(page.locator('[data-testid="editor-save-status"]').inner_text(), "All changes saved", "status")
+    equals(page.locator('[data-testid="editor-save-status"]').inner_text(), "Draft saved", "status")
     equals(page.locator('[data-testid="editor-cancel"]').count(), 1, "Cancel editing")
     finalize = page.locator('[data-testid="editor-finalize"]')
     truthy(finalize.is_disabled(), "Generate final contract is off")
@@ -239,7 +245,7 @@ def _(page, mock: MockApi) -> None:
     equals(second["commit_request_id"], first["commit_request_id"], "the SAME request id")
     banner = page.locator('[data-testid="session-committed"]').inner_text()
     contains(banner, "Saved as version 2", "the new version")
-    contains(banner, "Review reopened", "review reopened (content commit)")
+    contains(banner, "fresh review record", "review reopened (content commit)")
     contains(banner, "1 signature was removed", "and the signatures")
     equals(page.locator('[data-testid="workspace"]').get_attribute("data-session"), "view", "back to view")
     truthy(any(call.endswith("/document/versions/2/file") for call in mock.calls), "version 2 is loaded")
@@ -318,7 +324,8 @@ def _(page, mock: MockApi) -> None:
     open_doc(page, mock)
     lock = page.wait_for_selector('[data-testid="session-lock"]', timeout=8000)
     contains(lock.inner_text(), "Other Editor is editing", "who")
-    truthy(page.locator('[data-testid="editor-edit-pdf"]').is_disabled(), "Edit PDF is off")
+    truthy(page.locator('[data-testid="editor-save"], [data-testid="editor-edit"]').first.is_disabled(),
+           "nothing can be applied while someone else edits")
     page.locator('[data-testid="session-take-over"]').click()
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=8000)
     equals(doc.draft_posts[-1].get("take_over"), True, "take_over: true, after a confirm")

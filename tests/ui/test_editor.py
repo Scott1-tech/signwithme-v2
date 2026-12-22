@@ -428,11 +428,11 @@ def _(page, mock: MockApi) -> None:
     contains(page.locator('[data-testid="tool-date"]').get_attribute("aria-label") or "",
              "date", "and the date tool names itself")
 
-    # Select is the tool a screen starts on.
+    # The Edit page starts on Edit text (Sejda): a click on the text edits it.
     equals(
-        page.locator('[data-testid="tool-select"]').get_attribute("aria-pressed"),
-        "true",
-        "the editor opens in Select",
+        page.locator('[data-testid="workspace"]').get_attribute("data-tool"),
+        "edit-text",
+        "the Edit page opens in Edit text",
     )
     clean(page, mock)
     shot2(page, "toolbar_all_live")
@@ -694,13 +694,9 @@ def _(page, mock: MockApi) -> None:
     truthy((drawn["image"] or "").startswith("blob:"), "its picture came from the image route")
     approx(drawn["w"], PLACEMENT_W, 0.01, "drawn at the box the server reported")
 
-    # THE LIMITATION, stated rather than merely true.
-    equals(drawn["grab"], "default", "nothing about it invites a drag")
-    contains(drawn["title"] or "", "cannot be dragged", "the signature says so")
-    contains(drawn["removeLabel"] or "", "Remove this signature and place it again",
-             "and the way out is named in full")
-    contains(drawn["removeLabel"] or "", "Undo does not reach it",
-             "including what Undo will not do for it")
+    # A placed signature is moved and resized like any object (Sejda).
+    equals(drawn["grab"], "move", "it can be dragged")
+    contains(drawn["removeLabel"] or "", "Remove this signature", "and removed")
     equals(depth(page, "undo"), 0, "a server row is not a step of the annotation history")
     contains(page.locator('[data-testid="ann-count"]').inner_text(), "0 / 500",
              "and it is not one of the 500 annotations either")
@@ -722,8 +718,6 @@ def _(page, mock: MockApi) -> None:
         any(call.startswith("DELETE /api/contracts/") for call in mock.calls),
         f"the row was deleted server-side ({mock.calls})",
     )
-    contains(page.locator('[data-testid="editor-note"]').inner_text(), "place again",
-             "and the next step is spelled out")
     clean(page, mock)
 
 

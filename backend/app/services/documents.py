@@ -41,6 +41,45 @@ from app.schemas.document import (
 from app.services import audit
 from app.services.storage import PREFIX_CONTRACTS, storage
 
+
+# -- version bytes cache (2026-11-27) -------------------------------------------
+# A version's file never changes (its sha256 is stored with it), yet every
+# autosave, page preview and text/field lookup used to read it from storage
+# again. Kept per process, bounded by `settings.draft_cache_max_mb`.
+import threading as _threading
+from collections import OrderedDict as _OrderedDict
+
+_VERSION_BYTES: "_OrderedDict[str, bytes]" = _OrderedDict()
+_VERSION_BYTES_SIZE = 0
+_VERSION_BYTES_LOCK = _threading.Lock()
+
+
+def version_bytes(version) -> bytes:
+    """The PDF bytes of a `DocumentVersion` (cached by its file hash)."""
+    global _VERSION_BYTES_SIZE
+    from app.config import settings
+
+    key = getattr(version, "file_hash", None)
+    if not key:
+        return storage.get_bytes(version.file_path)
+    with _VERSION_BYTES_LOCK:
+        data = _VERSION_BYTES.get(key)
+        if data is not None:
+            _VERSION_BYTES.move_to_end(key)
+            return data
+    data = storage.get_bytes(version.file_path)
+    budget = max(0, int(settings.draft_cache_max_mb)) * 1024 * 1024
+    if len(data) > budget // 4:
+        return data  # one huge file must not evict everything else
+    with _VERSION_BYTES_LOCK:
+        if key not in _VERSION_BYTES:
+            _VERSION_BYTES[key] = data
+            _VERSION_BYTES_SIZE += len(data)
+        while _VERSION_BYTES_SIZE > budget and _VERSION_BYTES:
+            _old, dropped = _VERSION_BYTES.popitem(last=False)
+            _VERSION_BYTES_SIZE -= len(dropped)
+    return data
+
 logger = logging.getLogger(__name__)
 
 PAGE_UID_PREFIX = "pg_"
@@ -192,6 +231,34 @@ def signing_source(contract) -> SigningSource:
             page_count=None,
         )
     return _source_for(version)
+
+
+def analysis_page_hashes(db: Session, contract: Contract, source: SigningSource) -> dict[int, str]:
+    """Newest version that could have changed each page. Only text edits preserve other pages."""
+    version = current_version(contract)
+    if version is None or not source.uid_by_position:
+        return {}
+    remaining = {uid: pos for pos, uid in source.uid_by_position.items()}
+    page_uids = set(remaining)
+    hashes = {}
+    for _ in range(32):
+        ops = version.ops_applied
+        if not ops or not version.parent_version_id or any(
+            op.get("kind") not in ("text.replace", "text.delete") or
+            op.get("page_uid") not in page_uids for op in ops
+        ):
+            break
+        for uid in {op["page_uid"] for op in ops}:
+            if uid in remaining:
+                hashes[remaining.pop(uid)] = version.file_hash
+        if not remaining:
+            break
+        parent = db.get(DocumentVersion, version.parent_version_id)
+        if parent is None or parent.document_id != version.document_id:
+            break
+        version = parent
+    hashes.update({position: version.file_hash for position in remaining.values()})
+    return hashes
 
 
 # -- lazy creation ------------------------------------------------------------------------
@@ -499,7 +566,7 @@ def save_draft(db: Session, contract: Contract, document: Document, user: User, 
     if body.ops:
         try:
             engine_problems, warnings = pdf_engine.validate_ops(
-                storage.get_bytes(base.file_path),
+                version_bytes(base),
                 page_refs(base),
                 engine_ops,
             )
@@ -645,6 +712,13 @@ def commit_draft(db: Session, contract: Contract, document: Document, user: User
         if body.discard_signatures:
             raise DocumentError(403, "fill_only", "Filling a form never removes signatures", {})
     assert_page_deletions_allowed(db, contract, base, user, ops)
+    try:
+        unchanged = pdf_engine.unchanged_text_ids(lambda: version_bytes(base), base.file_hash, page_refs(base), ops)
+    except pdf_engine.EngineError as exc:
+        raise from_engine(exc) from exc
+    if unchanged:
+        ops = [op for op in ops if op.id not in unchanged]
+        stored_ops = [op for op in stored_ops if op["id"] not in unchanged]
     markup_changed = draft.markup is not None and markup_content_changed(document.markup, draft.markup)
     if draft.markup is not None:
         problems = markup_page_problems(draft.markup, base, ops)
@@ -669,12 +743,15 @@ def commit_draft(db: Session, contract: Contract, document: Document, user: User
     new_key = None
     if engine_ops:
         try:
-            result = pdf_engine.apply_ops(storage.get_bytes(base.file_path), page_refs(base), ops)
+            result = pdf_engine.apply_ops(version_bytes(base), page_refs(base), ops)
         except pdf_engine.EngineError as exc:
             raise from_engine(exc) from exc
         next_no = (db.scalar(select(func.max(DocumentVersion.version_no)).where(
             DocumentVersion.document_id == document.id)) or 0) + 1
         new_key = version_key(contract.id, next_no, result.sha256)
+        # Original uploaded PDF and prior versions are strictly immutable.
+        if new_key in (contract.file_path, base.file_path):
+            raise DocumentError(500, "immutable_source", "Refusing to overwrite the original PDF file")
         storage.put_bytes(new_key, result.pdf_bytes)
 
     removed_keys: list[str] = []
@@ -942,6 +1019,9 @@ def commit_upload(db: Session, contract: Contract, document: Document, user: Use
     next_no = (db.scalar(select(func.max(DocumentVersion.version_no)).where(
         DocumentVersion.document_id == document.id)) or 0) + 1
     new_key = version_key(contract.id, next_no, file_hash)
+    # Original uploaded PDF and prior versions are strictly immutable.
+    if new_key in (contract.file_path, base.file_path):
+        raise DocumentError(500, "immutable_source", "Refusing to overwrite the original PDF file")
     storage.put_bytes(new_key, data)
 
     removed_keys: list[str] = []

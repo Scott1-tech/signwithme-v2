@@ -259,7 +259,7 @@ function buildFlags(
   // The engine's verdict. Same rule the signing page applies (`lib/gate.ts`,
   // `overrideCovers`): a reviewer's override waives the `false` for the critical
   // issues it accepted, FMCSA included. The server re-checks it at signing.
-  const overrideCovers = contract.review_override === true;
+  const overrideCovers = contract.review_status === 'approved' && contract.review_override === true;
   if (contract.can_sign === false && !overrideCovers) {
     flags.push({
       key: 'cannot-sign',
@@ -532,8 +532,11 @@ export function Dashboard() {
           )}
         </div>
         <nav className="dash__quick" aria-label="Quick actions">
-          <Link className="button button--primary" to="/contracts/new">
+          <Link className="button" to="/contracts/new">
             New contract
+          </Link>
+          <Link className="button button--primary" to="/auto-sign">
+            Auto sign
           </Link>
           {/* Templates and My signatures are in the top navigation: not repeated here. */}
         </nav>

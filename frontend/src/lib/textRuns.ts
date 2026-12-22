@@ -138,6 +138,10 @@ const SERIF_NAME = /Times|Serif|Roman|Georgia|Garamond|Cambria|Book|Palatino|Min
 const SANS_NAME = /Sans|Arial|Helvetica|Verdana|Calibri|Tahoma|Segoe/i;
 const MONO_NAME = /Courier|Mono|Consol/i;
 
+/** One font under its several spellings (`ABCDEF+Carlito-Regular`, `Carlito Regular`). */
+export const fontKey = (name: string | undefined | null): string =>
+  (name ?? '').replace(/^[A-Z]{6}\+/, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
 /** A face's name (e.g. `ABCDEF+Arial-BoldMT`) into bold / italic. */
 export function faceFromName(name: string | undefined | null, flags?: { bold?: boolean; italic?: boolean; black?: boolean }): FontFaceInfo {
   const clean = name ?? '';

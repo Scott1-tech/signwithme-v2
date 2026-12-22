@@ -201,7 +201,7 @@ def _(page, mock: MockApi) -> None:
     expected = {
         "review": ("select", ["review"]),
         "sign": ("signature", ["sign", "layout"]),
-        "edit": ("select", ["objects"]),
+        "edit": ("text", ["objects"]),  # Sejda: the Edit page starts on its text tool
     }
     for panel, (tool, opened) in expected.items():
         page.goto(f"{BASE}/contracts/{mock.contract_id}/{panel}")
@@ -216,7 +216,11 @@ def _(page, mock: MockApi) -> None:
         equals(page.locator('[data-testid="editor-toolbar"]').count(), 1, f"/{panel}: the toolbar")
         equals(page.locator('[data-testid="editor-finalize"]').count(), 1,
                f"/{panel}: exactly one finalize button")
-        truthy(tool_pressed(page, tool), f"/{panel}: opens with the {tool} tool")
+        if tool == "text":
+            armed = ws.get_attribute("data-tool") or ""
+            truthy(armed in ("edit-text", "text"), f"/{panel}: opens with a text tool ({armed})")
+        else:
+            truthy(tool_pressed(page, tool), f"/{panel}: opens with the {tool} tool")
         for name in ("review", "sign", "layout", "objects"):
             equals(section_open(page, name), name in opened,
                    f"/{panel}: section {name} is {'open' if name in opened else 'closed'}")
@@ -245,7 +249,7 @@ def _(page, mock: MockApi) -> None:
     before = file_fetches(mock)
     truthy(before >= 1, "the document was fetched once to open it")
 
-    page.get_by_role("button", name="Continue to signing").click()
+    spa_navigate(page, f"/contracts/{mock.contract_id}/sign")
     page.wait_for_selector('[data-testid="workspace"][data-panel="sign"]', timeout=15000)
     truthy(page.url.endswith("/sign"), f"the address is /sign ({page.url})")
     truthy(same_workspace(page), "the workspace was not remounted")
@@ -267,38 +271,22 @@ def _(page, mock: MockApi) -> None:
     clean(mock)
 
 
-@test("approving_switches_to_signing_in_place")
+@test("a_pending_contract_without_issues_is_signed_without_an_approval_step")
 def _(page, mock: MockApi) -> None:
-    """Approve → URL `/sign`, same element, no reload; the signing gate opens."""
+    """Owner decision: no approval is asked for when nothing needs an exception."""
     mock.review_status = "pending"
     open_review(page, mock)
-    page.wait_for_selector(".review__decision", timeout=20000)
+    page.wait_for_selector('.pdf-page[data-page-number="1"][data-rendered]', timeout=20000)
+    equals(page.get_by_role("button", name="Approve for signing").count(), 0, "no Approve button")
+    truthy(page.locator('[data-testid="tool-signature"]').is_enabled(), "the Signature tool is on")
     mark_workspace(page)
-    fetched = file_fetches(mock)
-    truthy(page.locator('[data-testid="tool-signature"]').is_disabled(),
-           "before approval the Signature tool is off")
-
-    page.get_by_role("button", name="Approve for signing").click()
-    page.wait_for_url(f"**/contracts/{mock.contract_id}/sign", timeout=20000)
-    page.wait_for_function(
-        "() => !document.querySelector('[data-testid=\"tool-signature\"]').disabled",
-        timeout=15000,
-    )
-    equals((mock.bodies.get("review") or {}).get("decision"), "approved", "the decision was sent")
-    truthy(same_workspace(page), "approval did not remount the workspace")
-    equals(file_fetches(mock), fetched, "nor fetch the PDF again")
+    spa_navigate(page, f"/contracts/{mock.contract_id}/sign")
     page.wait_for_selector('[data-testid="section-sign"][data-open="true"]', timeout=10000)
-    truthy(section_open(page, "sign"), "the signing section is open")
-    # The tool is whatever it was: the address only picks the FIRST tool.
-    truthy(tool_pressed(page, "select"), "the armed tool did not change behind the user's back")
+    truthy(same_workspace(page), "the same workspace signs it")
     equals(page.locator('[data-testid="finalize-blocked-reason"]').count(), 0,
-           "finalize no longer says the contract is unapproved")
+           "finalize does not say the contract is unapproved")
     clean(mock)
 
-
-# --------------------------------------------------------------------------
-# Slots, slot signatures, free signatures
-# --------------------------------------------------------------------------
 
 @test("a_text_tool_click_on_a_slot_places_text")
 def _(page, mock: MockApi) -> None:
@@ -422,6 +410,7 @@ def _(page, mock: MockApi) -> None:
 def _(page, mock: MockApi) -> None:
     """Signature tool and finalize off, with the reason; text still works."""
     mock.review_status = "pending"
+    mock.can_sign = False  # an un-approved contract is blocked only when something needs an exception
     open_sign(page, mock)
     signature = page.locator('[data-testid="tool-signature"]')
     truthy(signature.is_disabled(), "the Signature tool is off")
@@ -485,7 +474,7 @@ def _(page, mock: MockApi) -> None:
 # One selection
 # --------------------------------------------------------------------------
 
-@test("a_sidebar_issue_lights_up_its_slot")
+@test("the_review_draws_slots_once_and_lists_no_signature_slot_issue")
 def _(page, mock: MockApi) -> None:
     """The review draws no slot highlight of its own; a sidebar pick marks the `.slot`."""
     open_review(page, mock)
@@ -501,12 +490,9 @@ def _(page, mock: MockApi) -> None:
     )
     equals(highlights, 0, "no .highlight for a slot: slots are drawn once, as .slot")
 
-    page.locator(".sidebar .issue", has_text="Carrier signature").first.click()
-    page.wait_for_timeout(250)
-    contains(page.locator('.pdf-page .slot[data-field-id="sig_1"]').get_attribute("class") or "",
-             "slot--active", "the slot is the active one")
-    truthy("slot--active" not in (page.locator('.pdf-page .slot[data-field-id="sig_2"]')
-                                  .get_attribute("class") or ""), "and only that one")
+    # Signature slots are not listed as review issues any more (nothing to pick there).
+    equals(page.locator(".sidebar .issue", has_text="Carrier signature").count(), 0,
+           "a signature slot is not a review issue")
     shot(page, "review_open")
     clean(mock)
 
@@ -592,7 +578,7 @@ def _(page, mock: MockApi) -> None:
            [(a["id"], a["kind"], a["page"]) for a in on_page],
            "the list is the page, in order")
     contains(page.locator('[data-testid="section-objects-badge"]').inner_text(), "2", "and counted")
-    contains(page.locator('[data-testid="editor-hint"]').inner_text(),
+    contains(page.locator('[data-testid="editor-hint"]').inner_text().lower(),
              "saved in this browser only", "and it says where they are kept")
 
     first = on_page[0]["id"]

@@ -76,7 +76,7 @@ def _(page, mock: MockApi) -> None:
     page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=8000)
     page.locator('[data-testid="editor-download"]').click()
     page.locator('[data-testid="export-unsaved-note"]').wait_for()
-    contains(page.locator('[data-testid="export-unsaved-note"]').inner_text(), "Save changes first", "says so")
+    contains(page.locator('[data-testid="export-unsaved-note"]').inner_text(), "Choose Apply changes", "says so")
     clean(mock)
 
 

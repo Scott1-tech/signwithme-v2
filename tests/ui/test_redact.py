@@ -649,6 +649,7 @@ def _(page, mock: MockApi) -> None:
 @test("initials_are_off_on_a_contract_nobody_approved")
 def _(page, mock: MockApi) -> None:
     mock.review_status = "pending"
+    mock.can_sign = False  # an un-approved contract is blocked only when something needs an exception
     mock.status = "analyzed"
     open_doc(page, mock)
     initials = page.locator('[data-testid="tool-initials"]')

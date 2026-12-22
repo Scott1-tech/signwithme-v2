@@ -117,7 +117,7 @@ def api(monkeypatch):
     from sqlalchemy.pool import StaticPool
 
     from app.core.database import get_db
-    from app.core.throttle import login_throttle, share_throttle
+    from app.core.throttle import login_email_throttle, login_throttle, share_throttle
     from app.main import app
     from app.models import Base
 
@@ -195,6 +195,7 @@ def api(monkeypatch):
     )
 
     login_throttle.clear()
+    login_email_throttle.clear()
     share_throttle.clear()
 
     client = TestClient(app)
@@ -205,6 +206,7 @@ def api(monkeypatch):
     finally:
         app.dependency_overrides.clear()
         login_throttle.clear()
+        login_email_throttle.clear()
         share_throttle.clear()
 
 

@@ -11,11 +11,13 @@ const page = <M, K extends keyof M>(load: () => Promise<M>, name: K) =>
   lazy(async () => ({ default: (await load())[name] as unknown as () => JSX.Element }));
 
 const Account = page(() => import('./pages/Account'), 'Account');
+const AutoSign = page(() => import('./pages/AutoSign'), 'AutoSign');
 const ContractUpload = page(() => import('./pages/ContractUpload'), 'ContractUpload');
 const ContractWorkspace = page(() => import('./pages/ContractWorkspace'), 'ContractWorkspace');
 const WorkspaceDefaultRedirect = page(() => import('./pages/ContractWorkspace'), 'WorkspaceDefaultRedirect');
 const FinalContract = page(() => import('./pages/FinalContract'), 'FinalContract');
 const MySignatures = page(() => import('./pages/MySignatures'), 'MySignatures');
+const PdfTools = page(() => import('./pages/PdfTools'), 'PdfTools');
 const ReviewQueue = page(() => import('./pages/ReviewQueue'), 'ReviewQueue');
 const SharedForm = page(() => import('./pages/SharedForm'), 'SharedForm');
 const TemplateManager = page(() => import('./pages/TemplateManager'), 'TemplateManager');
@@ -43,6 +45,7 @@ export default function App() {
         }
       >
         <Route index element={<Dashboard />} />
+        <Route path="auto-sign" element={<AutoSign />} />
         <Route path="contracts/new" element={<ContractUpload />} />
         {/* Static, so it outranks `:panel` below. */}
         <Route path="contracts/:contractId/final" element={<FinalContract />} />
@@ -53,6 +56,7 @@ export default function App() {
         <Route path="contracts/:contractId/:panel" element={<ContractWorkspace />} />
         <Route path="contracts/:contractId" element={<WorkspaceDefaultRedirect />} />
         <Route path="signatures" element={<MySignatures />} />
+        <Route path="tools/:toolId?" element={<PdfTools />} />
         <Route path="account" element={<Account />} />
         <Route
           path="review"

@@ -123,14 +123,14 @@ import hashlib
 import io
 import logging
 import math
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, replace
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
+from app.services import pdf_metadata
 from app.services.fonts import (
     FONT_FAMILIES,
     embedded_refusal,
@@ -484,7 +484,7 @@ class PdfBuilder:
         dates: list[DatePlacement],
         *,
         title: str = "Signed Independent Contractor Agreement",
-        author: str = "Cargo Freight Trucking Inc",
+        author: str | None = None,
         owner_password: str | None = None,
         subject: str | None = None,
         keywords: str | None = None,
@@ -1039,22 +1039,23 @@ def displayed_point_to_user_space(page, x_pt: float, y_pt: float) -> tuple[float
 
 
 def _write_metadata(writer, *, title, author, subject=None, keywords=None, owner_password=None) -> None:
-    """The final PDF's Info dictionary (+ optional owner password). Shared by
-    `build_final_contract(finish=True)` and `finish_pdf`."""
-    metadata = {
-        "/Title": title,
-        "/Author": author,
-        "/Creator": "Contract Signing App",
-        "/Producer": "Contract Signing App v1.0",
-        "/CreationDate": datetime.now(timezone.utc).strftime("D:%Y%m%d%H%M%SZ"),
-    }
-    # Optional notes (e.g. a reviewer override) travel inside the signed
-    # bytes, so they are covered by the file hash like everything else.
+    """The final PDF's metadata (+ optional owner password). Shared by
+    `build_final_contract(finish=True)` and `finish_pdf`.
+
+    The signed contract is still the document that was uploaded: its own title,
+    author, program and created date stay, the modified date says when it was
+    signed (`pdf_metadata`). `title` / `author` are used only where the
+    document has none of its own."""
+    own = pdf_metadata.read_writer(writer)
+    info = pdf_metadata.revised(own.or_else(pdf_metadata.fresh(title, author)))
+    # Optional notes (a reviewer override) travel inside the signed bytes, so
+    # they are covered by the file hash like everything else. The note comes
+    # first; what the document said itself is kept after it.
     if subject:
-        metadata["/Subject"] = subject
+        info = replace(info, subject=" | ".join(filter(None, [subject, own.subject])))
     if keywords:
-        metadata["/Keywords"] = keywords
-    writer.add_metadata(metadata)
+        info = replace(info, keywords=", ".join(filter(None, [keywords, own.keywords])))
+    pdf_metadata.write_writer(writer, info)
 
     if owner_password:
         # Readable by anyone holding the document, but not editable without
@@ -1066,7 +1067,7 @@ def finish_pdf(
     pdf_bytes: bytes,
     *,
     title: str = "Signed Independent Contractor Agreement",
-    author: str = "Cargo Freight Trucking Inc",
+    author: str | None = None,
     subject: str | None = None,
     keywords: str | None = None,
     owner_password: str | None = None,

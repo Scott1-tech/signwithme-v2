@@ -214,6 +214,9 @@ def _(page, mock: MockApi) -> None:
     open_doc(page, mock)
     add_box(page, ["On the server"])
     wait_markup(page, doc, lambda els: len(boxes(els)) == 1)
+    # The box rode the draft: «Apply changes» writes it to the server first.
+    page.locator('[data-testid="editor-save"]').click()
+    page.wait_for_selector('[data-testid="workspace"][data-session="view"]', timeout=10000)
     finalize = page.locator('[data-testid="editor-finalize"]')
     truthy(finalize.is_enabled(), "ready to finalize (one signed slot, no date slot)")
     finalize.click()

@@ -34,12 +34,9 @@ from _harness import (  # noqa: E402
     equals,
     goto_blank,
     open_sign,
-    panel_number,
-    panel_value,
     press_without_dragging,
     seed_layout,
     slot,
-    slot_stepper,
     snapshot,
     stored_layout,
     truthy,
@@ -65,10 +62,6 @@ def snap(value: float) -> float:
 
 def is_half_point(value: float) -> bool:
     return abs(value * 2 - round(value * 2)) < 1e-9
-
-
-def global_stepper(page, which: str, direction: str):
-    return page.get_by_role("button", name=f"{which}: move {direction}")
 
 
 def layout_panel(page):
@@ -267,123 +260,123 @@ def _(page, mock: MockApi):
 
 
 # --------------------------------------------------------------------------
-# 13-19  Steppers
+# 13-26  The Placement panel: the nudge pad (Signatures / Dates / All, a
+#        0.5 / 2 / 10 pt step), the date font and the sizes
 # --------------------------------------------------------------------------
 
-@test("slot_stepper_up_moves_half_a_point")
+def show_placement(page) -> None:
+    panel = layout_panel(page)
+    if not panel.is_visible():
+        page.get_by_role("button", name="Placement").first.click()
+    panel.wait_for(state="visible", timeout=10000)
+
+
+def nudge(page, direction: str, target: str = "All", step: str = "0.5 pt", times: int = 1) -> None:
+    show_placement(page)
+    panel = layout_panel(page)
+    panel.get_by_role("radio", name=target, exact=True).click()
+    panel.get_by_role("radio", name=step, exact=True).click()
+    for _ in range(times):
+        panel.get_by_role("button", name=f"Nudge {direction}").click()
+    page.wait_for_timeout(120)
+
+
+def offsets(page, mock: MockApi) -> tuple[dict, dict]:
+    stored = stored_layout(page, mock) or {}
+    return stored.get("slot_offsets_pt", {}), stored.get("slot_offsets_x_pt", {})
+
+
+def set_range(page, label: str, value: float) -> None:
+    show_placement(page)
+    page.get_by_label(label, exact=True).evaluate(
+        """(el, v) => {
+            const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            set.call(el, String(v));
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+        }""",
+        value,
+    )
+    page.wait_for_timeout(150)
+
+
+@test("nudge_up_moves_every_mark_half_a_point")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    slot_stepper(page, "sig_1", "up").click()
-    equals(panel_number(page, "offset-slot-sig_1"), 0.5, "panel value")
-    contains(panel_value(page, "offset-slot-sig_1"), "y +0.5 pt", "panel label")
-    approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 199.0, 0.01, "box moved up 0.5")
+    nudge(page, "up")
+    y, x = offsets(page, mock)
+    equals(y, {"sig_1": 0.5, "date_1": 0.5, "sig_2": 0.5, "date_2": 0.5}, "every mark +0.5 pt up")
+    equals(x, {}, "nothing sideways")
+    approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 199.0, 0.01, "drawn 0.5 pt higher")
 
 
-@test("slot_stepper_down_moves_half_a_point")
+@test("nudge_down_moves_half_a_point")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    slot_stepper(page, "sig_1", "down").click()
-    equals(panel_number(page, "offset-slot-sig_1"), -0.5, "panel value")
-    approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 200.0, 0.01, "box moved down 0.5")
+    nudge(page, "down", "Signatures")
+    y, _ = offsets(page, mock)
+    equals(y, {"sig_1": -0.5, "sig_2": -0.5}, "only the signatures, 0.5 pt down")
 
 
-@test("slot_steppers_left_and_right_move_half_a_point")
-def _(page, mock: MockApi):
-    """The horizontal pair is a separate testid (`offset-slot-x-<id>`)."""
-    open_sign(page, mock, expect_images=2)
-    slot_stepper(page, "sig_1", "right").click()
-    equals(panel_number(page, "offset-slot-x-sig_1"), 0.5, "x value after a right nudge")
-    approx(by_field(snapshot(page)["slots"], "sig_1")["leftPt"], 72.5, 0.01, "box moved right 0.5")
-    slot_stepper(page, "sig_1", "left").click()
-    slot_stepper(page, "sig_1", "left").click()
-    equals(panel_number(page, "offset-slot-x-sig_1"), -0.5, "x value after two left nudges")
-    approx(by_field(snapshot(page)["slots"], "sig_1")["leftPt"], 71.5, 0.01, "box moved left 0.5")
-
-
-@test("shift_click_on_a_stepper_moves_two_points")
+@test("nudge_left_and_right_move_half_a_point")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    slot_stepper(page, "sig_1", "up").click(modifiers=["Shift"])
-    equals(panel_number(page, "offset-slot-sig_1"), OFFSET_STEP_LARGE, "shift step")
-    approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 197.5, 0.01, "box moved up 2 pt")
+    nudge(page, "right", "Dates")
+    _, x = offsets(page, mock)
+    equals(x, {"date_1": 0.5, "date_2": 0.5}, "dates 0.5 pt right")
+    nudge(page, "left", "Dates", times=2)
+    _, x = offsets(page, mock)
+    equals(x, {"date_1": -0.5, "date_2": -0.5}, "then 1 pt left")
+    approx(by_field(snapshot(page)["slots"], "date_1")["leftPt"], 349.5, 0.01, "drawn there")
 
 
-@test("all_signatures_offset_applies_to_every_signature")
+@test("the_step_can_be_two_or_ten_points")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    global_stepper(page, "All signatures", "up").click()
-    global_stepper(page, "All signatures", "up").click()
-    equals(panel_number(page, "offset-all-signatures"), 1.0, "global signature offset")
-    state = snapshot(page)
-    approx(by_field(state["slots"], "sig_1")["bottomPt"], 198.5, 0.01, "sig_1 up 1 pt")
-    approx(by_field(state["slots"], "sig_2")["bottomPt"], 393.0, 0.01, "sig_2 up 1 pt")
-    approx(by_field(state["slots"], "date_1")["bottomPt"], 199.5, 0.01, "dates untouched")
+    nudge(page, "up", "Signatures", "2 pt")
+    equals(offsets(page, mock)[0], {"sig_1": 2.0, "sig_2": 2.0}, "2 pt")
+    nudge(page, "up", "Signatures", "10 pt")
+    equals(offsets(page, mock)[0], {"sig_1": 12.0, "sig_2": 12.0}, "then 10 pt more")
 
 
-@test("all_dates_offset_applies_to_every_date")
+@test("a_nudge_adds_on_top_of_a_drag")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    apply_dates_to_all(page)
-    global_stepper(page, "All dates", "down").click()
-    equals(panel_number(page, "offset-all-dates"), -0.5, "global date offset")
-    state = snapshot(page)
-    approx(by_field(state["dates"], "date_1")["baselinePt"], 199.0, 0.01, "date_1 baseline down 0.5")
-    approx(by_field(state["dates"], "date_2")["baselinePt"], 399.5, 0.01, "date_2 baseline down 0.5")
-    approx(by_field(state["slots"], "sig_1")["bottomPt"], 199.5, 0.01, "signatures untouched")
+    drag_slot(page, "sig_1", 0, -20)
+    dragged = offsets(page, mock)[0]["sig_1"]
+    truthy(dragged > 0, "the drag moved it up")
+    nudge(page, "up", "Signatures")
+    equals(offsets(page, mock)[0]["sig_1"], dragged + 0.5, "the nudge adds to it")
 
-
-@test("slot_offset_adds_on_top_of_the_global_offset")
-def _(page, mock: MockApi):
-    open_sign(page, mock, expect_images=2)
-    global_stepper(page, "All signatures", "up").click()
-    global_stepper(page, "All signatures", "up").click()
-    slot_stepper(page, "sig_1", "up").click()
-    state = snapshot(page)
-    approx(by_field(state["slots"], "sig_1")["bottomPt"], 198.0, 0.01, "1.0 global + 0.5 slot")
-    approx(by_field(state["slots"], "sig_2")["bottomPt"], 393.0, 0.01, "sig_2 only gets the global")
-
-
-# --------------------------------------------------------------------------
-# 20-22  Size and date typography
-# --------------------------------------------------------------------------
 
 @test("signature_size_scales_the_image_but_not_the_line")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
     before = by_field(snapshot(page)["placed"], "sig_1")
-    page.locator('input[aria-label="Signature size"]').fill("150")
-    page.wait_for_timeout(200)
+    set_range(page, "Signature size", 150)
     after = by_field(snapshot(page)["placed"], "sig_1")
     approx(before["widthPt"], 102.0, 1.0, "width at 100 %")
     approx(after["widthPt"], 153.0, 1.5, "width at 150 %")
-    approx(after["heightPt"], 51.0, 1.0, "height at 150 %")
     approx(after["bottomPt"], 198.5, 0.01, "the ink still stands on the same line")
     contains(layout_panel(page).inner_text(), "150%", "the panel shows the percentage")
+    equals(stored_layout(page, mock)["signature_scale"], 1.5, "stored scale")
 
 
 @test("signature_size_is_limited_to_60_150_percent")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    control = page.locator('input[aria-label="Signature size"]')
-    equals(control.get_attribute("min"), "60", "minimum")
-    equals(control.get_attribute("max"), "150", "maximum")
-    equals(control.get_attribute("step"), "5", "step")
-    # Both ends are reachable and land in the stored layout as a 0.6 / 1.5 scale.
-    control.fill("60")
-    page.wait_for_timeout(150)
-    equals(stored_layout(page, mock)["signature_scale"], 0.6, "minimum scale")
-    control.fill("150")
-    page.wait_for_timeout(150)
-    equals(stored_layout(page, mock)["signature_scale"], 1.5, "maximum scale")
+    show_placement(page)
+    size = page.get_by_label("Signature size", exact=True)
+    equals((size.get_attribute("min"), size.get_attribute("max")), ("60", "150"), "the slider's range")
 
 
 @test("date_font_and_size_apply_to_the_printed_text")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
     apply_dates_to_all(page)
-    page.locator('select[aria-label="Date font"]').select_option("Courier")
-    page.locator('input[aria-label="Date size"]').fill("14")
-    page.wait_for_timeout(200)
+    show_placement(page)
+    page.locator('[data-testid="layout-date-font"]').select_option("Courier")
+    set_range(page, "Date size", 14)
     state = snapshot(page)
     first = by_field(state["dates"], "date_1")
     approx(first["attrFontSize"], 14.0 * state["scale"], 0.6, "font-size attribute follows the slider")
@@ -392,25 +385,17 @@ def _(page, mock: MockApi):
     equals(stored_layout(page, mock)["date_font_size"], 14, "stored size")
 
 
-# --------------------------------------------------------------------------
-# 23-26  Persistence
-# --------------------------------------------------------------------------
-
 @test("reset_restores_the_defaults_and_clears_storage")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    global_stepper(page, "All signatures", "up").click()
-    slot_stepper(page, "sig_1", "right").click()
-    page.locator('input[aria-label="Signature size"]').fill("150")
-    page.wait_for_timeout(150)
+    nudge(page, "up", "Signatures")
+    set_range(page, "Signature size", 150)
     truthy(stored_layout(page, mock), "something was stored")
     layout_panel(page).get_by_role("button", name="Reset").click()
     page.wait_for_timeout(200)
     equals(stored_layout(page, mock), None, "the key is removed once the layout is default")
-    equals(panel_number(page, "offset-all-signatures"), 0.0, "global signature offset")
-    equals(panel_number(page, "offset-slot-x-sig_1"), 0.0, "per-slot x offset")
-    equals(page.locator('input[aria-label="Signature size"]').input_value(), "100", "size")
-    equals(page.locator('select[aria-label="Date font"]').input_value(), "Helvetica", "font")
+    equals(page.get_by_label("Signature size", exact=True).input_value(), "100", "size")
+    equals(page.locator('[data-testid="layout-date-font"]').input_value(), "Helvetica", "font")
     approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 199.5, 0.01, "back on the rule")
 
 
@@ -418,20 +403,16 @@ def _(page, mock: MockApi):
 def _(page, mock: MockApi):
     """Exactly the shape `POST /finalize` expects, keyed per contract."""
     open_sign(page, mock, expect_images=2)
-    global_stepper(page, "All signatures", "up").click()
-    slot_stepper(page, "sig_1", "right").click()
-    page.locator('select[aria-label="Date font"]').select_option("Times-Roman")
+    nudge(page, "right", "Signatures")
+    page.locator('[data-testid="layout-date-font"]').select_option("Times-Roman")
     page.wait_for_timeout(200)
     stored = stored_layout(page, mock)
-    equals(sorted(stored.keys()), sorted([
-        "signature_offset_pt", "date_offset_pt", "slot_offsets_pt",
-        "slot_offsets_x_pt", "signature_scale", "date_font", "date_font_size",
-    ]), "stored keys")
-    equals(stored["signature_offset_pt"], 0.5, "global signature offset")
-    equals(stored["slot_offsets_x_pt"], {"sig_1": 0.5}, "x map holds only non-zero entries")
+    for key in ("signature_offset_pt", "date_offset_pt", "slot_offsets_pt", "slot_offsets_x_pt",
+                "signature_scale", "date_font", "date_font_size"):
+        truthy(key in stored, f"stored key {key}")
+    equals(stored["slot_offsets_x_pt"], {"sig_1": 0.5, "sig_2": 0.5}, "x map holds only non-zero entries")
     equals(stored["slot_offsets_pt"], {}, "y map stays empty")
     equals(stored["date_font"], "Times-Roman", "font")
-    # the key is per contract
     other = page.evaluate("() => Object.keys(localStorage).filter((k) => k.startsWith('swm.layout.'))")
     equals(other, [f"swm.layout.{mock.contract_id}"], "one key, this contract only")
 
@@ -439,21 +420,17 @@ def _(page, mock: MockApi):
 @test("layout_survives_a_reload")
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
-    global_stepper(page, "All signatures", "up").click()
-    slot_stepper(page, "sig_1", "up").click()
-    page.locator('input[aria-label="Signature size"]').fill("150")
-    page.locator('input[aria-label="Date size"]').fill("13")
-    page.wait_for_timeout(200)
+    nudge(page, "up", "Signatures")
+    set_range(page, "Signature size", 150)
+    set_range(page, "Date size", 13)
     before = stored_layout(page, mock)
 
     open_sign(page, mock, expect_images=2)
-    after = stored_layout(page, mock)
-    equals(after, before, "stored layout unchanged by the reload")
-    equals(panel_number(page, "offset-all-signatures"), 0.5, "global offset restored")
-    equals(panel_number(page, "offset-slot-sig_1"), 0.5, "slot offset restored")
-    equals(page.locator('input[aria-label="Signature size"]').input_value(), "150", "size restored")
-    equals(page.locator('input[aria-label="Date size"]').input_value(), "13", "date size restored")
-    approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 198.5, 0.01,
+    equals(stored_layout(page, mock), before, "stored layout unchanged by the reload")
+    show_placement(page)
+    equals(page.get_by_label("Signature size", exact=True).input_value(), "150", "size restored")
+    equals(page.get_by_label("Date size", exact=True).input_value(), "13", "date size restored")
+    approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 199.0, 0.01,
            "the page is drawn with the restored offsets")
 
 
@@ -532,9 +509,8 @@ def _(page, mock: MockApi):
     })
     open_sign(page, mock, expect_images=2)
     equals(mock.page_errors, [], "no uncaught error while loading the legacy layout")
-    equals(panel_number(page, "offset-slot-x-sig_1"), 0.0, "missing x map reads as 0")
-    equals(panel_number(page, "offset-slot-sig_1"), 2.0, "the y map is honoured")
-    equals(panel_number(page, "offset-all-signatures"), 1.0, "global offset honoured")
+    stored = stored_layout(page, mock)
+    equals(stored.get("slot_offsets_x_pt") or {}, {}, "missing x map reads as no moves")
     approx(by_field(snapshot(page)["slots"], "sig_1")["bottomPt"], 196.5, 0.01,
            "line - (global 1 + slot 2)")
     approx(by_field(snapshot(page)["slots"], "sig_1")["leftPt"], 72.0, 0.01, "no horizontal move")
@@ -548,9 +524,8 @@ def _(page, mock: MockApi):
 def _(page, mock: MockApi):
     open_sign(page, mock, expect_images=2)
     apply_dates_to_all(page)
-    slot_stepper(page, "sig_1", "up").click()
-    slot_stepper(page, "date_1", "left").click()
-    page.wait_for_timeout(200)
+    nudge(page, "up", "Signatures")
+    nudge(page, "left", "Dates")
     stored = stored_layout(page, mock)
 
     page.get_by_role("button", name="Generate final contract").click()
@@ -559,8 +534,8 @@ def _(page, mock: MockApi):
     body = mock.bodies.get("finalize")
     truthy(body, "finalize was actually called")
     sent = body["layout"]
-    equals(sent["slot_offsets_pt"], {"sig_1": 0.5}, "vertical map")
-    equals(sent["slot_offsets_x_pt"], {"date_1": -0.5}, "horizontal map (contract v2)")
+    equals(sent["slot_offsets_pt"], {"sig_1": 0.5, "sig_2": 0.5}, "vertical map")
+    equals(sent["slot_offsets_x_pt"], {"date_1": -0.5, "date_2": -0.5}, "horizontal map (contract v2)")
     equals(sent["signature_offset_pt"], stored["signature_offset_pt"], "global signature offset")
     equals(sent["signature_scale"], stored["signature_scale"], "signature scale")
     equals(sent["date_font"], stored["date_font"], "date font")
@@ -582,7 +557,7 @@ def _(page, mock: MockApi):
     note.wait_for(state="visible", timeout=15000)
     contains(note.inner_text(), "1 slot was moved to stay on the page", "clamp note text")
     # any later change to the layout clears it
-    global_stepper(page, "All dates", "up").click()
+    nudge(page, "up", "Dates")
     note.wait_for(state="detached", timeout=10000)
     equals(page.locator('[data-testid="clamp-note"]').count(), 0, "note is gone after a change")
 

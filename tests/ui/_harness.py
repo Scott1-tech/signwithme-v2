@@ -1349,3 +1349,28 @@ def ensure_target_is_up() -> None:
             file=sys.stderr,
         )
         raise SystemExit(2)
+
+
+def nudge(page, direction: str, target: str = "All", step: str = "0.5 pt") -> None:
+    """One press of the Placement panel's nudge pad (Signatures / Dates / All)."""
+    panel = page.locator('[data-testid="layout-panel"]')
+    if not panel.is_visible():
+        page.get_by_role("button", name="Placement").first.click()
+        panel.wait_for(state="visible", timeout=10000)
+    panel.get_by_role("radio", name=target, exact=True).click()
+    panel.get_by_role("radio", name=step, exact=True).click()
+    panel.get_by_role("button", name=f"Nudge {direction}").click()
+    page.wait_for_timeout(100)
+
+
+def start_editing(page) -> None:
+    """Start the draft. The Edit page has no «Edit PDF» button any more (the
+    draft starts on the first change); elsewhere the button still does it.
+    In the dev server a hook starts it the same way (`ensureEditing`)."""
+    button = page.locator('[data-testid="editor-edit-pdf"], [data-testid="editor-edit"]')
+    if button.count() and button.first.is_enabled():
+        button.first.click()
+    else:
+        page.wait_for_function("() => typeof window.__swmStartEditing === 'function'", timeout=10000)
+        page.evaluate("() => window.__swmStartEditing()")
+    page.wait_for_selector('[data-testid="workspace"][data-session="edit"]', timeout=10000)

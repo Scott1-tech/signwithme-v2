@@ -29,7 +29,7 @@ export const EDIT_FAMILIES: readonly EditorFontFamilyId[] = ['LiberationSans', '
 export function substituteLabel(original: string, family: EditorFontFamilyId): string | null {
   const name = original.replace(/^[A-Z]{6}\+/, '').trim();
   if (!name || /^Liberation/i.test(name)) return null;
-  return `${name} → ${EDITOR_FONT_LABEL[family]} (substitute)`;
+  return `Original: ${name}. Fallback: ${EDITOR_FONT_LABEL[family]}.`;
 }
 
 interface Props {
@@ -105,7 +105,7 @@ export function FontPicker({ value, original, substitute, onChange, testid = 'te
             }}
           />
           {chip && (
-            <p className="tb-font__chip" data-testid={`${testid}-substitute`} title="The original font is not embedded in a form new text can use; new text is set in its metric-compatible substitute.">
+            <p className="tb-font__chip" data-testid={`${testid}-substitute`} title="The PDF editor checks whether the original embedded font can print your replacement text.">
               {chip}
             </p>
           )}

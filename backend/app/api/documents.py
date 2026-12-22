@@ -58,6 +58,7 @@ from app.schemas.document import (
     MarkupSavedOut,
     PageOut,
     TextModelOut,
+    TextFitIn,
     VersionOut,
 )
 from app.services import audit, document_review, documents
@@ -256,7 +257,7 @@ def get_page_text(
         raise NotFoundError("No such page in this version")
     try:
         model = pdf_engine.page_text_model(
-            lambda: storage.get_bytes(version.file_path), page.position - 1, version.file_hash
+            lambda: documents.version_bytes(version), page.position - 1, version.file_hash
         )
     except pdf_engine.EngineError as exc:
         raise documents.from_engine(exc) from exc
@@ -278,6 +279,33 @@ def _version_page(db: Session, contract_id: UUID, version_no: int, page_uid: str
     return version, page
 
 
+@router.post("/versions/{version_no}/pages/{page_uid}/text-fit", dependencies=[Depends(body_limit)])
+def check_page_text_fit(
+    contract_id: UUID,
+    body: TextFitIn,
+    version_no: int = Path(ge=1),
+    page_uid: str = Path(pattern=PAGE_UID_PATTERN),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    from app.services import pdf_engine
+    from app.services.pdf_engine.apply import check_text_fit
+
+    contract = _editable(db, contract_id, user)
+    document = _document(db, contract, user)
+    version = documents.version_by_no(db, document, version_no)
+    page = next((p for p in version.pages if p.page_uid == page_uid), None)
+    if page is None:
+        raise NotFoundError("No such page in this version")
+    if any(op.page_uid != page_uid for op in body.ops):
+        raise ValidationError("Every edit must belong to the requested page")
+    try:
+        return check_text_fit(documents.version_bytes(version), page.position - 1, version.file_hash,
+                              [pdf_engine.from_model(op) for op in body.ops])
+    except pdf_engine.EngineError as exc:
+        raise documents.from_engine(exc) from exc
+
+
 @router.get("/versions/{version_no}/pages/{page_uid}/images")
 def get_page_images(
     contract_id: UUID,
@@ -291,7 +319,7 @@ def get_page_images(
 
     version, page = _version_page(db, contract_id, version_no, page_uid, user)
     try:
-        return pdf_engine.page_images(storage.get_bytes(version.file_path), page.position - 1)
+        return pdf_engine.page_images(documents.version_bytes(version), page.position - 1)
     except pdf_engine.EngineError as exc:
         raise documents.from_engine(exc) from exc
 
@@ -311,7 +339,7 @@ def get_page_links(
     version, page = _version_page(db, contract_id, version_no, page_uid, user)
     uid_by_index = {p.position - 1: p.page_uid for p in version.pages}
     try:
-        return pdf_engine.page_links(storage.get_bytes(version.file_path), page.position - 1, uid_by_index)
+        return pdf_engine.page_links(documents.version_bytes(version), page.position - 1, uid_by_index)
     except pdf_engine.EngineError as exc:
         raise documents.from_engine(exc) from exc
 
@@ -487,13 +515,14 @@ def preview_page(
         raise NotFoundError("No such page in this draft")
     try:
         data = pdf_engine.render_page_preview(
-            storage.get_bytes(base.file_path),
+            documents.version_bytes(base),
             base.file_hash,
             documents.page_refs(base),
             page_uid,
             pdf_engine.from_stored(draft.ops or []),
             pdf_engine.ops_hash(draft.ops or []),
             hide_block=hide,
+            per_line=True,
         )
     except pdf_engine.EngineError as exc:
         raise documents.from_engine(exc) from exc
@@ -530,7 +559,7 @@ def preview_draft_pdf(
     if cached is None:
         try:
             result = pdf_engine.apply_ops(
-                storage.get_bytes(base.file_path), documents.page_refs(base), pdf_engine.from_stored(draft.ops or [])
+                documents.version_bytes(base), documents.page_refs(base), pdf_engine.from_stored(draft.ops or [])
             )
         except pdf_engine.EngineError as exc:
             raise documents.from_engine(exc) from exc
@@ -612,7 +641,7 @@ def list_fields(
     cached = _FIELDS_CACHE.get(key)
     if cached is None:
         try:
-            cached = pdf_engine.field_dicts(storage.get_bytes(version.file_path), uid_by_index)
+            cached = pdf_engine.field_dicts(documents.version_bytes(version), uid_by_index)
         except pdf_engine.EngineError as exc:
             raise documents.from_engine(exc) from exc
         _FIELDS_CACHE[key] = cached

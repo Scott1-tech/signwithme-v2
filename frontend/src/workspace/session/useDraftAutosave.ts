@@ -49,7 +49,8 @@ interface Options {
   /** The revision the next PUT carries (the last one the server answered). */
   revisionRef: React.MutableRefObject<number>;
   /** False outside an edit session: nothing is sent. */
-  active: boolean;
+  /** Read at send time (a draft that just started is active before its render). */
+  active: boolean | (() => boolean);
   onSaving(): void;
   onSaved(out: DraftSavedOut, stillDirty: boolean): void;
   onFailure(failure: AutosaveFailure): void;
@@ -73,6 +74,10 @@ const isNetwork = (cause: unknown) =>
 
 export function useDraftAutosave(options: Options): DraftAutosave {
   const optionsRef = useRef(options);
+  const isActive = () => {
+    const value = optionsRef.current.active;
+    return typeof value === 'function' ? value() : value;
+  };
   optionsRef.current = options;
 
   const dirtyRef = useRef(false);
@@ -109,7 +114,11 @@ export function useDraftAutosave(options: Options): DraftAutosave {
 
   const send = useCallback(async (): Promise<boolean> => {
     const current = optionsRef.current;
-    if (!current.contractId || !current.active || stoppedRef.current) return !dirtyRef.current;
+    if (!current.contractId || !isActive() || stoppedRef.current) {
+      // Never leave a `flush` waiting on a send that will not happen.
+      settle(!dirtyRef.current);
+      return !dirtyRef.current;
+    }
     if (inFlightRef.current) return inFlightRef.current;
     if (!dirtyRef.current) {
       settle(true);
@@ -199,7 +208,7 @@ export function useDraftAutosave(options: Options): DraftAutosave {
   useEffect(() => {
     const onHide = () => {
       const current = optionsRef.current;
-      if (!current.active || !current.contractId || !dirtyRef.current || inFlightRef.current) return;
+      if (!isActive() || !current.contractId || !dirtyRef.current || inFlightRef.current) return;
       const { ops, markup } = current.payload();
       const body = JSON.stringify({
         revision: current.revisionRef.current,
