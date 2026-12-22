@@ -532,8 +532,11 @@ export function Dashboard() {
           )}
         </div>
         <nav className="dash__quick" aria-label="Quick actions">
-          <Link className="button button--primary" to="/contracts/new">
+          <Link className="button" to="/contracts/new">
             New contract
+          </Link>
+          <Link className="button button--primary" to="/auto-sign">
+            Auto sign
           </Link>
           {/* Templates and My signatures are in the top navigation: not repeated here. */}
         </nav>

@@ -11,6 +11,7 @@ const page = <M, K extends keyof M>(load: () => Promise<M>, name: K) =>
   lazy(async () => ({ default: (await load())[name] as unknown as () => JSX.Element }));
 
 const Account = page(() => import('./pages/Account'), 'Account');
+const AutoSign = page(() => import('./pages/AutoSign'), 'AutoSign');
 const ContractUpload = page(() => import('./pages/ContractUpload'), 'ContractUpload');
 const ContractWorkspace = page(() => import('./pages/ContractWorkspace'), 'ContractWorkspace');
 const WorkspaceDefaultRedirect = page(() => import('./pages/ContractWorkspace'), 'WorkspaceDefaultRedirect');
@@ -44,6 +45,7 @@ export default function App() {
         }
       >
         <Route index element={<Dashboard />} />
+        <Route path="auto-sign" element={<AutoSign />} />
         <Route path="contracts/new" element={<ContractUpload />} />
         {/* Static, so it outranks `:panel` below. */}
         <Route path="contracts/:contractId/final" element={<FinalContract />} />

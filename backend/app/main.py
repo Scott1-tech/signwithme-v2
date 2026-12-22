@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from app.api import (
     assets,
     auth,
+    auto_sign,
     contract_admin,
     contracts,
     dates,
@@ -179,6 +180,7 @@ def ready() -> dict:
 
 for module in (
     auth,
+    auto_sign,
     templates,
     contracts,
     contract_admin,

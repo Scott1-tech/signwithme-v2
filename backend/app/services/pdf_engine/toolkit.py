@@ -758,6 +758,11 @@ def extract_images(files: list[Source], options: dict) -> Output:
     return _zip(pictures, "images")
 
 
+def document_text(source: Source) -> str:
+    with _open(source) as doc:
+        return "\n".join(page.get_text() for page in doc)
+
+
 def inspect(source: Source) -> dict:
     with _open(source) as doc:
         info = read_info(doc)
