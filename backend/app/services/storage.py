@@ -18,6 +18,7 @@ import io
 import logging
 import os
 import re
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -224,6 +225,16 @@ def _reject_unsafe_key(key: str) -> None:
         raise StorageError(f"Refusing to access a key outside the storage root: {key}")
 
 
+def _is_junction(path: Path) -> bool:
+    """`Path.is_junction` for Python 3.11, which the image runs (it came in
+    3.12). Junctions exist on Windows only."""
+    try:
+        tag = getattr(path.lstat(), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return bool(tag) and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+
+
 class LocalStorage:
     """Filesystem-backed store with the same interface as S3Storage.
 
@@ -356,7 +367,7 @@ class LocalStorage:
         _require_scoped_prefix(prefix)
         directory = self._path(prefix)
         try:
-            if directory.is_symlink() or directory.is_junction() or not directory.is_dir():
+            if directory.is_symlink() or _is_junction(directory) or not directory.is_dir():
                 return
             with os.scandir(directory) as entries:
                 names = [entry.name for entry in entries if entry.is_file(follow_symlinks=False)]

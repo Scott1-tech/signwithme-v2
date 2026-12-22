@@ -522,8 +522,10 @@ def test_a_date_annotation_is_printed_verbatim(
     editor already shows the string the user will get, and silently rewriting
     it would move the text under their cursor."""
     _ready(api, contractor_token, uploaded_contract, signature_data_url)
+    # Another contract date: the Date blank beside it is filled too, almost at
+    # the same place, and must not be the text that is measured.
     assert _finalize(
-        api, contractor_token, uploaded_contract, contract_date="2026-09-24",
+        api, contractor_token, uploaded_contract, contract_date="2026-09-25",
         annotations=[_annotation(kind="date", text="09/24/2026", x_pt=440.0, y_pt=592.4)],
     ).status_code == 200
 
