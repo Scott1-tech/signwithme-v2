@@ -17,12 +17,5 @@
   // to sleep (see `scheduled` in worker.js).
   "triggers": {
     "crons": ["*/10 * * * *"]
-  },
-  // Branch builds run `wrangler preview`, which fails without this block.
-  // Preview addresses are public and there is no test server, so a preview
-  // shows the pages but does not reach the live one (`forward` in worker.js).
-  // With a test server, set its address here as BACKEND_URL.
-  "previews": {
-    "vars": { "PREVIEW": "true" }
   }
 }

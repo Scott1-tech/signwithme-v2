@@ -19,16 +19,6 @@ const backendOf = (env) => (env.BACKEND_URL || DEFAULT_BACKEND).replace(/\/+$/, 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function forward(request, env) {
-  // A branch preview never touches the live contracts (see wrangler.jsonc).
-  if (env.PREVIEW === 'true' && !env.BACKEND_URL) {
-    return new Response(
-      JSON.stringify({
-        error: 'preview_only',
-        message: 'This is a test copy of the page and has no data. Please open the real app.',
-      }),
-      { status: 503, headers: { 'content-type': 'application/json' } },
-    );
-  }
   const url = new URL(request.url);
   const target = backendOf(env) + url.pathname + url.search;
   // The body is read once so the same request can be sent again on a retry.
